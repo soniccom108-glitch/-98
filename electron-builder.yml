@@ -1,0 +1,22 @@
+appId: com.dinati.app
+productName: Dinati
+copyright: Copyright © Dinati
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/main.cjs
+  - package.json
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: public/pwa-512x512.png
+  artifactName: Dinati-Setup-v1.2.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ديناتي - Dinati

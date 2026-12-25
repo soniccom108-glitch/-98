@@ -1,0 +1,6 @@
+{
+  "name": "ديناتي — Dinati",
+  "description": "تطبيق ديناتي لإدارة الديون والدفعات وكشوف الحساب للتجار والمتاجر باللغة العربية ويعمل محلياً بدون إنترنت.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
