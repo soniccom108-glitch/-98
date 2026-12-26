@@ -19,4 +19,4 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: ديناتي - Dinati
+  shortcutName: Dinati

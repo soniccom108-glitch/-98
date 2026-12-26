@@ -1,8 +1,10 @@
-name: Build Standalone Installers (Windows EXE & Android APK)
+name: Build Windows Installer (.exe)
 
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
 
@@ -35,57 +37,12 @@ jobs:
         shell: pwsh
         run: |
           $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
-          node -e "const p=require('./package.json'); p.main='electron/main.cjs'; p.author=p.author||'Dinati'; p.description=p.description||'Dinati offline debt ledger'; require('fs').writeFileSync('package.json', JSON.stringify(p,null,2));"
+          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.main='electron/main.cjs'; p.version='1.2.0'; p.author=p.author||'Dinati'; p.description=p.description||'Dinati offline debt ledger'; fs.writeFileSync('package.json', JSON.stringify(p,null,2));"
           npx electron-builder --win nsis --config electron-builder.yml --publish never
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Dinati-Windows-EXE
+          name: Dinati-Setup-v1.2-Windows
           path: release/*.exe
-
-  build-android:
-    name: Build Android APK (.apk)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Setup Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund --legacy-peer-deps
-
-      - name: Build web assets
-        run: npm run build
-
-      - name: Install Capacitor & build Android project
-        run: |
-          npm install --no-package-lock --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
-          npx cap add android
-          npx cap sync android
-
-      - name: Compile Android APK
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ../Dinati-v1.2.apk
-
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Dinati-Android-APK
-          path: Dinati-v1.2.apk
+          if-no-files-found: error

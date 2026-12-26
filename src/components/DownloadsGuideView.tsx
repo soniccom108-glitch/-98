@@ -19,25 +19,23 @@ interface DownloadsGuideViewProps {
   onBackToApp?: () => void;
 }
 
-const GITHUB_WORKFLOW_YAML = `name: Deploy Dinati to GitHub Pages
+const GITHUB_WORKFLOW_YAML = `name: Build Windows Installer (.exe)
 
 on:
-  push:
-    branches: ["main"]
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  build-windows:
+    name: Build Windows Installer (.exe)
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,30 +43,30 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: npm
+          node-version: 22
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
-      - name: Build production app
+      - name: Build web assets
         run: npm run build
 
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: ./dist
+      - name: Install Electron packager
+        run: npm install -D --no-package-lock --legacy-peer-deps electron electron-builder
 
-  deploy:
-    environment:
-      name: github-pages
-      url: \${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4`;
+      - name: Package Windows EXE
+        shell: pwsh
+        run: |
+          $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.main='electron/main.cjs'; p.version='1.2.0'; p.author=p.author||'Dinati'; p.description=p.description||'Dinati offline debt ledger'; fs.writeFileSync('package.json', JSON.stringify(p,null,2));"
+          npx electron-builder --win nsis --config electron-builder.yml --publish never
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dinati-Setup-v1.2-Windows
+          path: release/*.exe
+          if-no-files-found: error`;
 
 const UAT_CHECKLIST = [
   'إنشاء حساب متجر جديد والتحقق من ظهوره في الشريط العلوي وربطه بسجل التراخيص.',
@@ -144,21 +142,21 @@ export const DownloadsGuideView: React.FC<DownloadsGuideViewProps> = ({
         <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 mb-4">
           1. منصات التحميل والتثبيت
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-5">
             <div>
-              <Laptop className="h-6 w-6 text-slate-800 dark:text-slate-200" />
+              <Laptop className="h-6 w-6 text-emerald-700 dark:text-emerald-400" />
               <h4 className="mt-3 font-display text-base font-bold text-slate-900 dark:text-slate-100">
                 Windows (.exe)
               </h4>
               <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                نسخة سطح مكتب لأجهزة الكمبيوتر والكاشير (Windows 10 / 11) مع طباعة A4 فورية.
+                نسخة سطح مكتب مستقلة لأجهزة الكمبيوتر والكاشير (Windows 10 / 11) تعمل محلياً بالكامل مع طباعة A4 فورية.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setDownloadModal('windows')}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 dark:bg-slate-100 dark:text-slate-900 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:hover:bg-slate-200 cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 cursor-pointer"
             >
               <Download className="h-4 w-4" />
               <span>تحميل لـ Windows</span>
@@ -167,32 +165,12 @@ export const DownloadsGuideView: React.FC<DownloadsGuideViewProps> = ({
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-5">
             <div>
-              <Smartphone className="h-6 w-6 text-emerald-700 dark:text-emerald-400" />
-              <h4 className="mt-3 font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                Android (.apk)
-              </h4>
-              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                ملف تثبيت مباشر لهواتف أندرويد (Dinati-{APP_VERSION}.apk) مع مشاركة واتساب سريعة.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDownloadModal('android')}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 cursor-pointer"
-            >
-              <Download className="h-4 w-4" />
-              <span>تحميل لـ Android</span>
-            </button>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-5">
-            <div>
               <Smartphone className="h-6 w-6 text-slate-700 dark:text-slate-300" />
               <h4 className="mt-3 font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                iOS (PWA / Safari)
+                نسخة الويب (المتصفح)
               </h4>
               <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                تثبيت كتطبيق كامل على iPhone و iPad من Safari دون الحاجة لمتجر التطبيقات.
+                تعمل مباشرة على Chrome وEdge وSafari مع حفظ محلي فوري على الجهاز. (نسخة الهاتف APK مؤجلة لمرحلة لاحقة).
               </p>
             </div>
             <button
@@ -201,7 +179,7 @@ export const DownloadsGuideView: React.FC<DownloadsGuideViewProps> = ({
               className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               <ExternalLink className="h-4 w-4" />
-              <span>طريقة التثبيت على iOS</span>
+              <span>إرشادات التشغيل</span>
             </button>
           </div>
         </div>
@@ -271,16 +249,16 @@ export const DownloadsGuideView: React.FC<DownloadsGuideViewProps> = ({
         </div>
       </section>
 
-      {/* GitHub Pages Workflow + Packaging steps */}
+      {/* Windows EXE GitHub Actions Workflow + Local build steps */}
       <section className="space-y-6 pt-4 border-t border-slate-200 dark:border-slate-800">
         <div>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div>
               <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                3. النشر التلقائي على GitHub Pages
+                3. بناء مثبت Windows (.exe) عبر GitHub Actions
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 font-mono" dir="ltr">
-                .github/workflows/deploy-dinati.yml
+                .github/workflows/build-installers.yml
               </p>
             </div>
             <button
@@ -300,29 +278,16 @@ export const DownloadsGuideView: React.FC<DownloadsGuideViewProps> = ({
           </pre>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-            <h4 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-              توليد Dinati-{APP_VERSION}.apk (Android)
-            </h4>
-            <ol className="space-y-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300 list-decimal list-inside">
-              <li>انشر التطبيق على GitHub Pages لتفعيل HTTPS وملف Manifest.</li>
-              <li>افتح <strong>pwabuilder.com</strong> وأدخل رابط التطبيق المنشور.</li>
-              <li>اختر Package for Stores → <strong>Android</strong> → Download APK.</li>
-              <li>ارفع الملف في GitHub Releases ثم ضع رابط التحميل داخل إعدادات لوحة الإدارة السرية.</li>
-            </ol>
-          </div>
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-            <h4 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-              توليد Dinati-Setup-{APP_VERSION}.exe (Windows)
-            </h4>
-            <ol className="space-y-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300 list-decimal list-inside">
-              <li>الطريقة الأسرع: عبر <strong>PWABuilder → Windows Package</strong> (MSIX / EXE).</li>
-              <li>للتحكم الكامل بدون إنترنت: غلّف مجلد <code className="font-mono">dist/</code> باستخدام <strong>Tauri</strong>.</li>
-              <li>ارفع المثبّت في GitHub Releases وحدث رابط <code className="font-mono">windowsExeUrl</code> من لوحة الإدارة.</li>
-              <li>لا تنسَ زيادة رقم الإصدار عند التحديث من v1.2 إلى v1.3 لتفعيل تحديث Service Worker.</li>
-            </ol>
-          </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+          <h4 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+            خطوات توليد Dinati-Setup-{APP_VERSION}.exe مباشرة على Windows
+          </h4>
+          <ol className="space-y-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300 list-decimal list-inside">
+            <li>شغّل <code className="font-mono">npm install --no-audit --no-fund --legacy-peer-deps</code> ثم <code className="font-mono">npm run build</code>.</li>
+            <li>ثبّت أدوات التغليف: <code className="font-mono">npm install -D --no-package-lock --legacy-peer-deps electron electron-builder</code>.</li>
+            <li>نفّذ <code className="font-mono">npx electron-builder --win nsis --config electron-builder.yml --publish never</code>.</li>
+            <li>ستجد ملف التثبيت الجاهز داخل مجلد <code className="font-mono">release/</code> باسم <code className="font-mono">Dinati-Setup-{APP_VERSION}.exe</code>.</li>
+          </ol>
         </div>
       </section>
 
