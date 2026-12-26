@@ -3,7 +3,6 @@ import {
   ArrowRightLeft,
   Coins,
   DatabaseBackup,
-  Download,
   FileText,
   LayoutDashboard,
   LogOut,
@@ -20,7 +19,6 @@ import {CurrenciesView} from './components/CurrenciesView';
 import {CustomersView} from './components/CustomersView';
 import {DashboardView} from './components/DashboardView';
 import {DinatiLogo} from './components/DinatiLogo';
-import {DownloadsGuideView} from './components/DownloadsGuideView';
 import {LedgerView} from './components/LedgerView';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
@@ -54,7 +52,6 @@ const NAV_ITEMS: {id: AppView; label: string; icon: React.ComponentType<{classNa
   {id: 'statements', label: 'كشوف الحساب', icon: FileText},
   {id: 'currencies', label: 'العملات', icon: Coins},
   {id: 'backup', label: 'النسخ والترخيص', icon: DatabaseBackup},
-  {id: 'downloads', label: 'التحميل والنشر', icon: Download},
 ];
 
 const VIEW_TITLES: Record<AppView, string> = {
@@ -64,7 +61,6 @@ const VIEW_TITLES: Record<AppView, string> = {
   statements: 'كشوف الحساب',
   currencies: 'العملات وأسعار الصرف',
   backup: 'النسخ الاحتياطي والترخيص',
-  downloads: 'التحميل والباقات ودليل النشر',
 };
 
 export default function App() {
@@ -83,7 +79,6 @@ export default function App() {
   });
 
   const [view, setView] = useState<AppView>('dashboard');
-  const [guestDownloadsOpen, setGuestDownloadsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
 
   // Transaction modal state
@@ -155,7 +150,6 @@ export default function App() {
   const handleAuthenticated = (acc: StoreAccount) => {
     setActiveAccount(acc);
     setLedgerData(getStoreData(acc.id));
-    setGuestDownloadsOpen(false);
     setView('dashboard');
   };
 
@@ -231,45 +225,16 @@ export default function App() {
     setView('statements');
   };
 
-  // Guest / unauthenticated screen (or Downloads view before login)
+  // Guest / unauthenticated screen
   if (!activeAccount) {
     return (
       <>
-        {guestDownloadsOpen ? (
-          <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-            <header className="w-full max-w-5xl mx-auto px-6 py-5 flex items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800">
-              <DinatiLogo onSecretTrigger={() => setAdminOpen(true)} />
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  aria-label="تبديل المظهر"
-                >
-                  {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGuestDownloadsOpen(false)}
-                  className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
-                >
-                  دخول للتطبيق
-                </button>
-              </div>
-            </header>
-            <main className="w-full max-w-5xl mx-auto px-6 py-8">
-              <DownloadsGuideView onBackToApp={() => setGuestDownloadsOpen(false)} />
-            </main>
-          </div>
-        ) : (
-          <AuthScreen
-            onAuthenticated={handleAuthenticated}
-            onOpenDownloads={() => setGuestDownloadsOpen(true)}
-            onOpenAdmin={() => setAdminOpen(true)}
-            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            isDark={theme === 'dark'}
-          />
-        )}
+        <AuthScreen
+          onAuthenticated={handleAuthenticated}
+          onOpenAdmin={() => setAdminOpen(true)}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          isDark={theme === 'dark'}
+        />
         <AdminPanelModal
           open={adminOpen}
           onClose={() => setAdminOpen(false)}
@@ -400,13 +365,12 @@ export default function App() {
 
         {/* Active View Body */}
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 lg:px-8 py-6 pb-24 lg:pb-10">
-          {(view === 'backup' || view === 'currencies' || view === 'downloads') && (
-            <div className="no-print lg:hidden mb-5 grid grid-cols-3 gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1 text-xs">
+          {(view === 'backup' || view === 'currencies') && (
+            <div className="no-print lg:hidden mb-5 grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1 text-xs">
               {(
                 [
                   {id: 'currencies', label: 'العملات'},
                   {id: 'backup', label: 'النسخ والترخيص'},
-                  {id: 'downloads', label: 'التحميل والنشر'},
                 ] as {id: AppView; label: string}[]
               ).map((tab) => (
                 <button
@@ -480,9 +444,6 @@ export default function App() {
               onAccountUpdated={(updated) => setActiveAccount(updated)}
             />
           )}
-          {view === 'downloads' && (
-            <DownloadsGuideView activeStoreName={activeAccount.storeName} />
-          )}
         </main>
       </div>
 
@@ -503,7 +464,7 @@ export default function App() {
           const Icon = item.icon;
           const active =
             item.id === 'backup'
-              ? view === 'backup' || view === 'currencies' || view === 'downloads'
+              ? view === 'backup' || view === 'currencies'
               : view === item.id;
           return (
             <button

@@ -2,7 +2,6 @@ import React, {useState} from 'react';
 import {
   ArrowLeft,
   Check,
-  Download,
   Eye,
   EyeOff,
   LogIn,
@@ -17,7 +16,6 @@ import {PWAInstallButton} from './PWAInstallButton';
 
 interface AuthScreenProps {
   onAuthenticated: (account: StoreAccount) => void;
-  onOpenDownloads: () => void;
   onOpenAdmin: () => void;
   onToggleTheme: () => void;
   isDark: boolean;
@@ -25,7 +23,6 @@ interface AuthScreenProps {
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   onAuthenticated,
-  onOpenDownloads,
   onOpenAdmin,
 }) => {
   const existingAccounts = getAccounts();
@@ -88,14 +85,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <DinatiLogo onSecretTrigger={onOpenAdmin} size="md" />
         <div className="flex items-center gap-3">
           <PWAInstallButton compact />
-          <button
-            type="button"
-            onClick={onOpenDownloads}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>التحميل والباقات</span>
-          </button>
         </div>
       </header>
 
@@ -376,13 +365,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       <footer className="w-full max-w-6xl mx-auto px-6 py-5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
         <span>ديناتي — نظام إدارة الديون المحلي للتجار</span>
-        <button
-          type="button"
-          onClick={onOpenDownloads}
-          className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors cursor-pointer"
-        >
-          دليل التثبيت والنشر (APK · EXE · PWA)
-        </button>
+        <span>الإصدار v1.2</span>
       </footer>
     </div>
   );

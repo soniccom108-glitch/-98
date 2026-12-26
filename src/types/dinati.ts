@@ -10,8 +10,7 @@ export type AppView =
   | 'ledger'
   | 'statements'
   | 'currencies'
-  | 'backup'
-  | 'downloads';
+  | 'backup';
 
 export interface Currency {
   code: string;
