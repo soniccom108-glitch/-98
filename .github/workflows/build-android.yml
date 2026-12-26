@@ -36,9 +36,58 @@ jobs:
 
       - name: Install Capacitor & build Android project
         run: |
-          npm install --no-package-lock --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-package-lock --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
           npx cap add android
           npx cap sync android
+
+      - name: Apply Dinati app icons
+        run: |
+          if ! python3 -c "import PIL" 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-pil
+          fi
+          python3 - <<'PY'
+          import pathlib
+          from PIL import Image, ImageDraw
+
+          res = pathlib.Path("android/app/src/main/res")
+          icon = Image.open("public/pwa-512x512.png").convert("RGBA")
+          maskable = Image.open("public/pwa-maskable-512x512.png").convert("RGBA")
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          for folder, (base_sz, fg_sz) in densities.items():
+              out = res / folder
+              out.mkdir(parents=True, exist_ok=True)
+              icon.resize((base_sz, base_sz), Image.Resampling.LANCZOS).save(out / "ic_launcher.png")
+
+              round_img = maskable.resize((base_sz, base_sz), Image.Resampling.LANCZOS)
+              mask = Image.new("L", (base_sz, base_sz), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, base_sz - 1, base_sz - 1), fill=255)
+              circular = Image.new("RGBA", (base_sz, base_sz), (0, 0, 0, 0))
+              circular.paste(round_img, (0, 0), mask)
+              circular.save(out / "ic_launcher_round.png")
+
+              fg = maskable.resize((fg_sz, fg_sz), Image.Resampling.LANCZOS)
+              fg.save(out / "ic_launcher_foreground.png")
+
+          bg_xml = res / "values" / "ic_launcher_background.xml"
+          bg_xml.parent.mkdir(parents=True, exist_ok=True)
+          bg_xml.write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<resources>\n'
+              '    <color name="ic_launcher_background">#047857</color>\n'
+              '</resources>\n',
+              encoding="utf-8",
+          )
+          print("Applied Dinati Android launcher icons successfully.")
+          PY
 
       - name: Compile Android APK
         working-directory: android
