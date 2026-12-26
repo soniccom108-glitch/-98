@@ -148,7 +148,143 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
         </div>
       ) : (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Mobile Touch Cards */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+            {enriched.map(({customer, txs, byCurrency, base}) => {
+              const cleanPhone = normalizePhoneForWhatsApp(customer.phone);
+              const waText = encodeURIComponent(
+                buildWhatsAppStatementText({
+                  storeName,
+                  customer,
+                  period: 'all',
+                  anchorDate: nowDateTimeInputs().date,
+                  transactions: txs,
+                  defaultCurrency,
+                })
+              );
+              const waHref = cleanPhone
+                ? `https://wa.me/${cleanPhone}?text=${waText}`
+                : `https://wa.me/?text=${waText}`;
+              const currKeys = Object.keys(byCurrency);
+
+              return (
+                <div key={customer.id} className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-base text-slate-900 dark:text-slate-100 truncate">
+                        {customer.name}
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        {txs.length} حركة
+                        {customer.phone ? ` · ${customer.phone}` : ''}
+                      </p>
+                      {currKeys.length > 1 && (
+                        <p className="mt-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {currKeys.map((code) => formatMoney(byCurrency[code].net, byCurrency[code].symbol)).join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                    <div className="text-end shrink-0">
+                      <p
+                        className={`font-mono text-base font-bold tabular-nums ${
+                          base.netBalanceBase > 0
+                            ? 'text-red-600 dark:text-red-400'
+                            : base.netBalanceBase < 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {formatMoney(base.netBalanceBase, defaultCurrency.symbol)}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {base.netBalanceBase > 0
+                          ? 'دين عليه'
+                          : base.netBalanceBase < 0
+                            ? 'رصيد له'
+                            : 'خالص'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {confirmDeleteId === customer.id ? (
+                    <div className="flex items-center justify-end gap-2 text-xs pt-1">
+                      <span className="text-red-600 dark:text-red-400">حذف مع حركاته؟</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteCustomer(customer.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className="rounded-lg bg-red-600 px-3 py-2 text-white font-medium cursor-pointer"
+                      >
+                        تأكيد
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-5 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onOpenNewTx(customer.id, 'debt')}
+                        className="col-span-2 rounded-lg bg-red-50 dark:bg-red-950/50 py-2.5 text-xs font-semibold text-red-700 dark:text-red-300 min-h-[42px] cursor-pointer"
+                      >
+                        + دين
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenNewTx(customer.id, 'payment')}
+                        className="col-span-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 min-h-[42px] cursor-pointer"
+                      >
+                        + دفعة
+                      </button>
+                      <a
+                        href={waHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-emerald-700 dark:text-emerald-400 min-h-[42px]"
+                        title="واتساب"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => onOpenStatementForCustomer(customer.id)}
+                        className="col-span-3 rounded-lg border border-slate-200 dark:border-slate-700 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 min-h-[38px] cursor-pointer"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>كشف حساب</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEdit(customer)}
+                        className="rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 min-h-[38px] cursor-pointer"
+                        title="تعديل"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(customer.id)}
+                        className="rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 hover:text-red-600 min-h-[38px] cursor-pointer"
+                        title="حذف"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-xs text-slate-500 dark:text-slate-400">

@@ -154,7 +154,102 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          {/* Mobile Touch Cards */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+            {filtered.map((tx) => (
+              <div key={tx.id} className="p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
+                      {customerMap.get(tx.customerId) || 'عميل محذوف'}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                      {formatDateAr(tx.date)} · {tx.time} ·{' '}
+                      <span
+                        className={`font-sans font-semibold ${
+                          tx.type === 'debt'
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {tx.type === 'debt' ? 'دين عليه' : 'دفعة مقبوضة'}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="text-end shrink-0">
+                    <p
+                      className={`font-mono text-sm font-bold tabular-nums ${
+                        tx.type === 'debt'
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {formatMoney(tx.amount, tx.currencySymbol)}
+                    </p>
+                    {tx.currencyCode !== defaultCurrency.code && (
+                      <p className="font-mono text-[11px] tabular-nums text-slate-400">
+                        ≈ {formatMoney(tx.baseAmount, defaultCurrency.symbol)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {(tx.items.length > 0 || tx.note) && (
+                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    {tx.items
+                      .map((it) => `${it.name} (${it.quantity}×${formatNumber(it.unitPrice)})`)
+                      .join(' · ')}
+                    {tx.note ? (tx.items.length > 0 ? ` — ${tx.note}` : tx.note) : ''}
+                  </p>
+                )}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  {confirmDeleteId === tx.id ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDelete(tx.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className="rounded-lg bg-red-600 px-3 py-1.5 text-xs text-white font-medium cursor-pointer"
+                      >
+                        تأكيد الحذف
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onEdit(tx)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 min-h-[36px] cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span>تعديل</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(tx.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs text-red-600 dark:text-red-400 min-h-[36px] cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>حذف</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-xs text-slate-500 dark:text-slate-400">
@@ -274,6 +369,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
     </div>
