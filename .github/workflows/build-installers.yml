@@ -20,23 +20,22 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: npm
+          node-version: 22
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Build web assets
         run: npm run build
 
       - name: Install Electron packager
-        run: npm install --no-save electron electron-builder
+        run: npm install -D --no-package-lock electron electron-builder
 
       - name: Package Windows EXE
         shell: pwsh
         run: |
           $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
-          node -e "const p=require('./package.json'); p.main='electron/main.cjs'; require('fs').writeFileSync('package.json', JSON.stringify(p,null,2));"
+          node -e "const p=require('./package.json'); p.main='electron/main.cjs'; p.author=p.author||'Dinati'; p.description=p.description||'Dinati offline debt ledger'; require('fs').writeFileSync('package.json', JSON.stringify(p,null,2));"
           npx electron-builder --win nsis --config electron-builder.yml --publish never
 
       - name: Upload Windows EXE artifact
@@ -55,8 +54,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: npm
+          node-version: 22
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -64,15 +62,18 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Install dependencies
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Build web assets
         run: npm run build
 
       - name: Install Capacitor & build Android project
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-package-lock @capacitor/core @capacitor/cli @capacitor/android
           npx cap add android
           npx cap sync android
 

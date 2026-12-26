@@ -2,7 +2,6 @@
   "appId": "com.dinati.app",
   "appName": "ديناتي - Dinati",
   "webDir": "dist",
-  "bundledWebRuntime": false,
   "server": {
     "androidScheme": "https"
   },
