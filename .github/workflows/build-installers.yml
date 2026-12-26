@@ -29,7 +29,7 @@ jobs:
         run: npm run build
 
       - name: Install Electron packager
-        run: npm install -D --no-package-lock electron electron-builder
+        run: npm install -D --no-package-lock --legacy-peer-deps electron electron-builder
 
       - name: Package Windows EXE
         shell: pwsh
@@ -66,14 +66,14 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Build web assets
         run: npm run build
 
       - name: Install Capacitor & build Android project
         run: |
-          npm install --no-package-lock @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-package-lock --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           npx cap add android
           npx cap sync android
 
