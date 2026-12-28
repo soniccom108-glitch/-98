@@ -23,7 +23,7 @@ import {
   isLicenseActive,
   validateBackupPayload,
 } from '../lib/storage';
-import {isSupabaseConfigured} from '../lib/supabase';
+import { isFirebaseConfigured } from '../lib/firebase';
 import {
   createCloudBackup,
   listCloudBackups,
@@ -61,7 +61,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const planSpec = getPlanSpec(account.licensePlan);
   const daysLeft = getDaysRemaining(account.licenseExpiresAt, account.licensePlan);
   const activeSub = isLicenseActive(account);
-  const cloudReady = isSupabaseConfigured && account.authMode === 'supabase';
+  const cloudReady = isFirebaseConfigured && account.authMode === 'cloud';
 
   const loadBackups = useCallback(async () => {
     if (!cloudReady) return;
@@ -183,10 +183,8 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
           {!cloudReady ? (
             <div className="rounded-lg border border-amber-200 dark:border-gold-500/30 bg-amber-50 dark:bg-forest-950/70 p-4 text-xs leading-relaxed text-amber-900 dark:text-gold-300">
-              لتفعيل النسخ الاحتياطي السحابي التلقائي والاستعادة بين الأجهزة، أضف إعدادات{' '}
-              <span className="font-mono">VITE_SUPABASE_URL</span> و{' '}
-              <span className="font-mono">VITE_SUPABASE_ANON_KEY</span> وسجّل الدخول بحساب
-              سحابي. يمكنك حالياً استخدام النسخ المحلي JSON بأمان.
+              سجّل الدخول بحسابك السحابي (عبر Google أو البريد الإلكتروني) لتفعيل النسخ الاحتياطي
+              السحابي والاستعادة بين الأجهزة. يمكنك حالياً استخدام النسخ المحلي JSON بأمان.
             </div>
           ) : (
             <div className="space-y-4">
@@ -425,7 +423,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
         </div>
 
         {/* Manual License Key Activation (for local/offline mode) */}
-        {account.authMode !== 'supabase' && (
+        {account.authMode !== 'cloud' && (
           <form onSubmit={handleActivate} className="pt-4 border-t border-slate-200 dark:border-forest-800 space-y-2 max-w-lg">
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               تفعيل بمفتاح ترخيص يدوي (الوضع المحلي)

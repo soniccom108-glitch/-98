@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, { useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -14,16 +14,26 @@ import {
   Sun,
   UserPlus,
 } from 'lucide-react';
+import { fetchMeAccount, updateMeProfile } from '../lib/api';
+import {
+  formatFirebaseError,
+  isFirebaseConfigured,
+  registerWithEmail,
+  sendPasswordReset,
+  signInWithEmail,
+  signInWithGoogle,
+} from '../lib/firebase';
 import {
   authenticateLocalStore,
   createStoreAccount,
   getAccounts,
+  getAdminSettings,
+  saveAdminSettings,
   setActiveStoreId,
 } from '../lib/storage';
-import {formatSupabaseError, getSupabaseClient, isSupabaseConfigured} from '../lib/supabase';
-import {StoreAccount} from '../types/dinati';
-import {DinatiLogo} from './DinatiLogo';
-import {PWAInstallButton} from './PWAInstallButton';
+import { StoreAccount } from '../types/dinati';
+import { DinatiLogo } from './DinatiLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
   onAuthenticated: (account: StoreAccount) => void;
@@ -40,17 +50,49 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 }) => {
   const existingAccounts = getAccounts();
   const [mode, setMode] = useState<'register' | 'login' | 'reset'>(
-    existingAccounts.length > 0 || isSupabaseConfigured ? 'login' : 'register'
+    existingAccounts.length > 0 || isFirebaseConfigured ? 'login' : 'register'
   );
   const [storeName, setStoreName] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [phone, setPhone] = useState('');
-  const [identifier, setIdentifier] = useState(''); // Email in Supabase mode, username in local mode
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+
+  const completeCloudLogin = async (profilePatch?: {
+    storeName?: string;
+    ownerName?: string;
+    phone?: string;
+  }) => {
+    // First call ensures the user record exists on the server.
+    const initial = await fetchMeAccount();
+    if (profilePatch && (profilePatch.storeName || profilePatch.ownerName || profilePatch.phone)) {
+      await updateMeProfile(profilePatch).catch(() => {});
+    }
+    const fresh = profilePatch ? await fetchMeAccount() : initial;
+    if (fresh.supportPhone) {
+      saveAdminSettings({ ...getAdminSettings(), supportPhone: fresh.supportPhone });
+    }
+    setActiveStoreId(fresh.account.id);
+    onAuthenticated(fresh.account);
+  };
+
+  const handleGoogleLogin = async () => {
+    setError('');
+    setInfoMsg('');
+    setBusy(true);
+    try {
+      await signInWithGoogle();
+      await completeCloudLogin();
+    } catch (err) {
+      setError(formatFirebaseError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleRegister = async (e: React.FormEvent, seedSampleData = false) => {
     e.preventDefault();
@@ -59,52 +101,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setBusy(true);
 
     try {
-      if (isSupabaseConfigured && !seedSampleData) {
-        const client = getSupabaseClient();
-        if (!client) throw new Error('تعذر تهيئة عميل Supabase.');
+      if (isFirebaseConfigured && !seedSampleData) {
         if (!storeName.trim() || !identifier.trim() || password.length < 6) {
           setError('أدخل اسم المتجر وبريداً إلكترونياً صالحاً وكلمة مرور من 6 أحرف على الأقل.');
           return;
         }
-        const {data, error: signUpErr} = await client.auth.signUp({
-          email: identifier.trim().toLowerCase(),
-          password,
-          options: {
-            emailRedirectTo: window.location.origin,
-            data: {
-              store_name: storeName.trim(),
-              owner_name: ownerName.trim(),
-              phone: phone.trim(),
-            },
-          },
+        await registerWithEmail(identifier, password, ownerName || storeName);
+        await completeCloudLogin({
+          storeName: storeName.trim(),
+          ownerName: ownerName.trim(),
+          phone: phone.trim(),
         });
-        if (signUpErr) {
-          setError(formatSupabaseError(signUpErr));
-          return;
-        }
-        if (data.session && data.user) {
-          const account: StoreAccount = {
-            id: data.user.id,
-            storeName: storeName.trim(),
-            ownerName: ownerName.trim() || storeName.trim(),
-            phone: phone.trim(),
-            username: identifier.trim().split('@')[0],
-            email: data.user.email || identifier.trim(),
-            role: 'merchant',
-            authMode: 'supabase',
-            createdAt: data.user.created_at,
-            licenseKey: null,
-            licensePlan: 'trial',
-            licenseStatus: 'active',
-            licenseExpiresAt: new Date(Date.now() + 7 * 86400000).toISOString(),
-          };
-          onAuthenticated(account);
-          return;
-        }
-        setInfoMsg(
-          'تم إنشاء الحساب. تحقق من بريدك الإلكتروني لتأكيد الحساب ثم سجّل الدخول.'
-        );
-        setMode('login');
         return;
       }
 
@@ -123,7 +130,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
       onAuthenticated(result.account);
     } catch (err) {
-      setError(formatSupabaseError(err));
+      setError(formatFirebaseError(err));
     } finally {
       setBusy(false);
     }
@@ -136,58 +143,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setBusy(true);
 
     try {
-      if (isSupabaseConfigured) {
-        const client = getSupabaseClient();
-        if (!client) throw new Error('تعذر تهيئة عميل Supabase.');
-        const {data, error: signInErr} = await client.auth.signInWithPassword({
-          email: identifier.trim().toLowerCase(),
-          password,
-        });
-        if (signInErr || !data.user) {
-          setError(formatSupabaseError(signInErr || 'بيانات الدخول غير صحيحة.'));
-          return;
-        }
-        const [profileRes, subRes] = await Promise.all([
-          client.from('profiles').select('*').eq('id', data.user.id).maybeSingle(),
-          client
-            .from('subscriptions')
-            .select('*')
-            .eq('user_id', data.user.id)
-            .order('created_at', {ascending: false})
-            .limit(1)
-            .maybeSingle(),
-        ]);
-
-        const prof = profileRes.data;
-        const sub = subRes.data;
-        const account: StoreAccount = {
-          id: data.user.id,
-          storeName: (prof?.store_name as string) || data.user.user_metadata?.store_name || 'متجر ديناتي',
-          ownerName: (prof?.owner_name as string) || data.user.user_metadata?.owner_name || '',
-          phone: (prof?.phone as string) || '',
-          username: (data.user.email || '').split('@')[0] || 'store',
-          email: data.user.email || identifier.trim(),
-          role: prof?.role === 'owner' ? 'owner' : 'merchant',
-          authMode: 'supabase',
-          createdAt: data.user.created_at,
-          licenseKey: null,
-          licensePlan: (sub?.plan as StoreAccount['licensePlan']) || 'trial',
-          licenseStatus: (sub?.status as StoreAccount['licenseStatus']) || 'active',
-          licenseExpiresAt: (sub?.expires_at as string | null) ?? null,
-        };
-        setActiveStoreId(account.id);
-        onAuthenticated(account);
+      if (isFirebaseConfigured && identifier.includes('@')) {
+        await signInWithEmail(identifier, password);
+        await completeCloudLogin();
         return;
       }
 
+      // Allow local offline accounts to sign in using username without internet.
       const res = await authenticateLocalStore(identifier, password);
       if (res.error || !res.account) {
-        setError(res.error || 'اسم المستخدم أو كلمة المرور غير صحيحة.');
+        if (isFirebaseConfigured && !identifier.includes('@')) {
+          setError('أدخل البريد الإلكتروني لحسابك السحابي، أو استخدم زر الدخول عبر Google.');
+        } else {
+          setError(res.error || 'بيانات الدخول غير صحيحة.');
+        }
         return;
       }
       onAuthenticated(res.account);
     } catch (err) {
-      setError(formatSupabaseError(err));
+      setError(formatFirebaseError(err));
     } finally {
       setBusy(false);
     }
@@ -197,23 +171,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     e.preventDefault();
     setError('');
     setInfoMsg('');
-    if (!isSupabaseConfigured) {
-      setError('استعادة كلمة المرور عبر البريد تتطلب تفعيل اتصال Supabase.');
+    if (!isFirebaseConfigured) {
+      setError('استعادة كلمة المرور عبر البريد غير متاحة في الوضع المحلي.');
       return;
     }
-    const client = getSupabaseClient();
-    if (!client) return;
     setBusy(true);
     try {
-      const {error: resetErr} = await client.auth.resetPasswordForEmail(
-        identifier.trim().toLowerCase(),
-        {redirectTo: window.location.origin}
-      );
-      if (resetErr) {
-        setError(formatSupabaseError(resetErr));
-        return;
-      }
+      await sendPasswordReset(identifier);
       setInfoMsg('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+    } catch (err) {
+      setError(formatFirebaseError(err));
     } finally {
       setBusy(false);
     }
@@ -250,15 +217,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <section className="lg:col-span-6 flex flex-col justify-between py-2">
           <div>
             <div className="inline-flex items-center gap-2 text-xs font-medium text-forest-700 dark:text-gold-400">
-              {isSupabaseConfigured ? (
+              {isFirebaseConfigured ? (
                 <>
                   <Cloud className="h-3.5 w-3.5" />
-                  <span>مزامنة سحابية عبر Supabase · عمل كامل دون إنترنت</span>
+                  <span>مزامنة سحابية آمنة · عمل كامل دون إنترنت</span>
                 </>
               ) : (
                 <>
                   <CloudOff className="h-3.5 w-3.5" />
-                  <span>وضع محلي مستقل · جاهز لربط Supabase للمزامنة السحابية</span>
+                  <span>وضع محلي مستقل على هذا الجهاز</span>
                 </>
               )}
             </div>
@@ -274,6 +241,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <ul className="mt-8 space-y-3.5 text-sm text-slate-700 dark:text-slate-200/90">
               <li className="flex items-start gap-3">
                 <Check className="h-4 w-4 text-gold-600 dark:text-gold-400 mt-0.5 shrink-0" />
+                <span>ادخل بنفس الحساب على الويندوز والموبايل وتتم مزامنة كل بياناتك تلقائياً.</span>
+              </li>
+              <li className="flex items-start gap-3">
+                <Check className="h-4 w-4 text-gold-600 dark:text-gold-400 mt-0.5 shrink-0" />
                 <span>تثبيت سعر الصرف لكل حركة حتى لا تتأثر الأرصدة والأرشيف القديم.</span>
               </li>
               <li className="flex items-start gap-3">
@@ -282,11 +253,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </li>
               <li className="flex items-start gap-3">
                 <Check className="h-4 w-4 text-gold-600 dark:text-gold-400 mt-0.5 shrink-0" />
-                <span>تخزين محلي فوري مع مزامنة تلقائية عند عودة الإنترنت بين Android وiOS وWindows.</span>
-              </li>
-              <li className="flex items-start gap-3">
-                <Check className="h-4 w-4 text-gold-600 dark:text-gold-400 mt-0.5 shrink-0" />
-                <span>باقات اشتراك واضحة بتفعيل يدوي موثق من المالك دون بوابات دفع.</span>
+                <span>باقات اشتراك واضحة ($13 · $35 · $220 · $399) بتفعيل يدوي من المالك.</span>
               </li>
             </ul>
           </div>
@@ -294,7 +261,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div className="mt-10 pt-6 border-t border-slate-200 dark:border-forest-800/80 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="h-4 w-4 text-gold-600 dark:text-gold-400" />
-              عزل كامل للبيانات لكل حساب متجر (RLS)
+              عزل كامل ومشفّر لبيانات كل متجر
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">Dinati v2.0</span>
@@ -304,6 +271,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         {/* Auth Card */}
         <section className="lg:col-span-6 flex items-start lg:items-center justify-center">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-forest-800 bg-white dark:bg-charcoal p-6 sm:p-8 shadow-xl dinati-enter">
+            {/* Primary Google Cloud Sign-In */}
+            {isFirebaseConfigured && mode !== 'reset' && (
+              <div className="mb-5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleGoogleLogin()}
+                  className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg border border-slate-300 dark:border-gold-500/50 bg-white dark:bg-forest-950 py-2.5 text-sm font-bold text-slate-900 dark:text-gold-300 hover:bg-slate-50 dark:hover:bg-forest-900 transition-colors cursor-pointer min-h-[44px] disabled:opacity-60"
+                >
+                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.5 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
+                    />
+                  </svg>
+                  <span>{busy ? 'جاري الاتصال...' : 'المتابعة بحساب Google (مزامنة سحابية)'}</span>
+                </button>
+                <div className="mt-4 flex items-center gap-3 text-[11px] text-slate-400">
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-forest-800" />
+                  <span>أو بالبريد الإلكتروني وكلمة المرور</span>
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-forest-800" />
+                </div>
+              </div>
+            )}
+
             {/* Mode segmented switch */}
             <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 dark:bg-obsidian p-1 border border-transparent dark:border-forest-800/70">
               <button
@@ -398,15 +390,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    {isSupabaseConfigured ? 'البريد الإلكتروني *' : 'اسم المستخدم *'}
+                    {isFirebaseConfigured ? 'البريد الإلكتروني *' : 'اسم المستخدم *'}
                   </label>
                   <input
-                    type={isSupabaseConfigured ? 'email' : 'text'}
+                    type={isFirebaseConfigured ? 'email' : 'text'}
                     required
                     dir="ltr"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder={isSupabaseConfigured ? 'owner@store.com' : 'albaraka_store'}
+                    placeholder={isFirebaseConfigured ? 'owner@store.com' : 'albaraka_store'}
                     className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3.5 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] focus:border-gold-500 focus:outline-none text-start"
                   />
                 </div>
@@ -462,15 +454,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <form onSubmit={(e) => void handleLogin(e)} className="mt-5 space-y-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    {isSupabaseConfigured ? 'البريد الإلكتروني' : 'اسم المستخدم'}
+                    {isFirebaseConfigured ? 'البريد الإلكتروني (أو اسم مستخدم محلي)' : 'اسم المستخدم'}
                   </label>
                   <input
-                    type={isSupabaseConfigured ? 'email' : 'text'}
+                    type="text"
                     required
                     dir="ltr"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder={isSupabaseConfigured ? 'owner@store.com' : 'albaraka_store'}
+                    placeholder={isFirebaseConfigured ? 'owner@store.com' : 'albaraka_store'}
                     className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3.5 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] focus:border-gold-500 focus:outline-none text-start"
                   />
                 </div>
@@ -552,9 +544,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             {mode === 'reset' && (
               <form onSubmit={(e) => void handlePasswordReset(e)} className="mt-5 space-y-4">
                 <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  {isSupabaseConfigured
+                  {isFirebaseConfigured
                     ? 'أدخل بريدك الإلكتروني لإرسال رابط آمن لإعادة تعيين كلمة المرور.'
-                    : 'استعادة كلمة المرور عبر البريد الإلكتروني تتطلب ربط مشروع Supabase في ملف البيئة (.env).'}
+                    : 'استعادة كلمة المرور عبر البريد الإلكتروني متاحة للحسابات السحابية فقط.'}
                 </p>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -572,7 +564,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
                 <button
                   type="submit"
-                  disabled={busy || !isSupabaseConfigured}
+                  disabled={busy || !isFirebaseConfigured}
                   className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-forest-700 dark:bg-gold-500 py-2.5 text-sm font-bold text-white dark:text-obsidian hover:bg-forest-800 dark:hover:bg-gold-400 disabled:opacity-50 cursor-pointer"
                 >
                   <KeyRound className="h-4 w-4" />

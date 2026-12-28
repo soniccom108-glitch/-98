@@ -40,7 +40,7 @@ import {
   saveAdminSettings,
   saveLicenses,
 } from '../lib/storage';
-import {isSupabaseConfigured} from '../lib/supabase';
+import { isFirebaseConfigured } from '../lib/firebase';
 import {
   AdminAccountRow,
   AdminActivityEntry,
@@ -67,7 +67,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   currentAccount,
 }) => {
   const isCloudOwner = Boolean(
-    isSupabaseConfigured && currentAccount?.authMode === 'supabase'
+    isFirebaseConfigured && currentAccount?.authMode === 'cloud'
   );
 
   const [localAuth, setLocalAuth] = useState(false);
@@ -394,8 +394,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isCloudOwner
-                  ? 'صلاحيات محمية على خادم قاعدة البيانات (Supabase RLS / RPC)'
-                  : 'الوضع المحلي — اربط Supabase لتطبيق الصلاحيات السحابية بين الأجهزة'}
+                  ? 'صلاحيات إدارة محمية ومحقّقة على الخادم'
+                  : 'الوضع المحلي — سجّل الدخول بحساب المالك السحابي لإدارة جميع الحسابات'}
               </p>
             </div>
           </div>
@@ -419,8 +419,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               وصول مرفوض — صلاحية المالك فقط
             </h3>
             <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-              يتم التحقق من صلاحيات الإدارة على خادم Supabase (`role = 'owner'`). حسابك الحالي
-              مسجل بدور تاجر ولا يملك صلاحية الوصول إلى هذه اللوحة.
+              يتم التحقق من صلاحيات الإدارة على الخادم. حسابك الحالي مسجل بدور تاجر ولا يملك
+              صلاحية الوصول إلى هذه اللوحة.
             </p>
           </div>
         ) : !authorized ? (

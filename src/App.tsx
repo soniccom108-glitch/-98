@@ -28,23 +28,27 @@ import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {StatementsView} from './components/StatementsView';
 import {TransactionModal} from './components/TransactionModal';
+import { onAuthStateChanged } from 'firebase/auth';
+import { fetchMeAccount, fetchPublicSettings } from './lib/api';
+import { auth, isFirebaseConfigured, logOutFirebase } from './lib/firebase';
 import {
   getAccounts,
   getActiveStoreId,
+  getAdminSettings,
   getDaysRemaining,
   getPlanSpec,
   getStoreData,
   getThemePreference,
   isLicenseActive,
+  saveAdminSettings,
   saveStoreData,
   saveThemePreference,
   setActiveStoreId,
 } from './lib/storage';
-import {getSupabaseClient, isSupabaseConfigured} from './lib/supabase';
 import {
   getLastSyncedAt,
   getPendingSyncCount,
-  pushAndPullSupabase,
+  pushAndPullCloud,
   queueEntityChange,
 } from './lib/sync';
 import {
@@ -94,7 +98,7 @@ export default function App() {
   const [adminOpen, setAdminOpen] = useState(false);
 
   const [syncInfo, setSyncInfo] = useState<SyncStatusInfo>({
-    state: isSupabaseConfigured ? 'idle' : 'local_only',
+    state: isFirebaseConfigured ? 'idle' : 'local_only',
     pendingCount: 0,
     lastSyncedAt: null,
     errorMessage: null,
@@ -118,64 +122,36 @@ export default function App() {
     saveThemePreference(theme);
   }, [theme]);
 
-  // Restore persistent Supabase session if configured
+  // Load non-sensitive public support phone once on mount
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
-    const client = getSupabaseClient();
-    if (!client) return;
-
-    const hydrateSession = async (userId: string, email: string | undefined, createdAt: string) => {
-      const [profileRes, subRes] = await Promise.all([
-        client.from('profiles').select('*').eq('id', userId).maybeSingle(),
-        client
-          .from('subscriptions')
-          .select('*')
-          .eq('user_id', userId)
-          .order('created_at', {ascending: false})
-          .limit(1)
-          .maybeSingle(),
-      ]);
-      const prof = profileRes.data;
-      const sub = subRes.data;
-      const account: StoreAccount = {
-        id: userId,
-        storeName: (prof?.store_name as string) || 'متجر ديناتي',
-        ownerName: (prof?.owner_name as string) || '',
-        phone: (prof?.phone as string) || '',
-        username: (email || '').split('@')[0] || 'store',
-        email,
-        role: prof?.role === 'owner' ? 'owner' : 'merchant',
-        authMode: 'supabase',
-        createdAt,
-        licenseKey: null,
-        licensePlan: (sub?.plan as StoreAccount['licensePlan']) || 'trial',
-        licenseStatus: (sub?.status as StoreAccount['licenseStatus']) || 'active',
-        licenseExpiresAt: (sub?.expires_at as string | null) ?? null,
-      };
-      setActiveStoreId(userId);
-      setActiveAccount(account);
-      setLedgerData(getStoreData(userId));
-    };
-
-    void client.auth.getSession().then(({data}) => {
-      if (data.session?.user) {
-        void hydrateSession(
-          data.session.user.id,
-          data.session.user.email,
-          data.session.user.created_at
-        );
+    void fetchPublicSettings().then((settings) => {
+      if (settings?.supportPhone) {
+        saveAdminSettings({ ...getAdminSettings(), supportPhone: settings.supportPhone });
       }
     });
+  }, []);
 
-    const {data: sub} = client.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT') {
-        setActiveStoreId(null);
-        setActiveAccount(null);
-      } else if (event === 'SIGNED_IN' && session?.user) {
-        void hydrateSession(session.user.id, session.user.email, session.user.created_at);
+  // Restore persistent Firebase Auth session across reloads
+  useEffect(() => {
+    if (!isFirebaseConfigured) return;
+
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        return;
+      }
+      try {
+        const { account, supportPhone } = await fetchMeAccount();
+        if (supportPhone) {
+          saveAdminSettings({ ...getAdminSettings(), supportPhone });
+        }
+        setActiveStoreId(account.id);
+        setActiveAccount(account);
+        setLedgerData(getStoreData(account.id));
+      } catch {
+        // Offline or server unreachable — keep any locally cached data usable
       }
     });
-    return () => sub.subscription.unsubscribe();
+    return () => unsubscribe();
   }, []);
 
   // Secret keyboard shortcut Ctrl+Alt+A for Owner Admin Center
@@ -195,7 +171,7 @@ export default function App() {
       const acc = accountOverride ?? activeAccount;
       const currentData = dataOverride ?? ledgerData;
       if (!acc) return;
-      if (!isSupabaseConfigured || acc.authMode !== 'supabase') {
+      if (!isFirebaseConfigured || acc.authMode !== 'cloud') {
         setSyncInfo({
           state: 'local_only',
           pendingCount: 0,
@@ -214,7 +190,7 @@ export default function App() {
         return;
       }
       setSyncInfo((prev) => ({...prev, state: 'syncing', errorMessage: null}));
-      const res = await pushAndPullSupabase(acc, currentData);
+      const res = await pushAndPullCloud(acc, currentData);
       if (res.ok) {
         saveStoreData(acc.id, res.mergedData);
         setLedgerData(res.mergedData);
@@ -239,7 +215,7 @@ export default function App() {
   // Auto-sync on connectivity return & account switch
   useEffect(() => {
     if (!activeAccount) return;
-    if (activeAccount.authMode === 'supabase' && isSupabaseConfigured) {
+    if (activeAccount.authMode === 'cloud' && isFirebaseConfigured) {
       void triggerSync(activeAccount, getStoreData(activeAccount.id));
     }
     const onOnline = () => void triggerSync();
@@ -254,7 +230,15 @@ export default function App() {
 
   const syncAccountFromStorage = useCallback(() => {
     if (!activeAccount) return;
-    if (activeAccount.authMode === 'supabase') {
+    if (activeAccount.authMode === 'cloud') {
+      void fetchMeAccount()
+        .then(({ account, supportPhone }) => {
+          if (supportPhone) {
+            saveAdminSettings({ ...getAdminSettings(), supportPhone });
+          }
+          setActiveAccount(account);
+        })
+        .catch(() => {});
       void triggerSync();
       return;
     }
@@ -293,15 +277,14 @@ export default function App() {
     setActiveAccount(acc);
     setLedgerData(initialData);
     setView('dashboard');
-    if (acc.authMode === 'supabase') {
+    if (acc.authMode === 'cloud') {
       void triggerSync(acc, initialData);
     }
   };
 
   const handleLogout = async () => {
-    if (activeAccount?.authMode === 'supabase') {
-      const client = getSupabaseClient();
-      if (client) await client.auth.signOut();
+    if (activeAccount?.authMode === 'cloud') {
+      await logOutFirebase().catch(() => {});
     }
     setActiveStoreId(null);
     setActiveAccount(null);
@@ -319,7 +302,7 @@ export default function App() {
           : [stamped, ...prev.customers],
       };
     });
-    if (activeAccount?.authMode === 'supabase') {
+    if (activeAccount?.authMode === 'cloud') {
       void queueEntityChange({
         storeId: activeAccount.id,
         entity: 'customer',
@@ -338,7 +321,7 @@ export default function App() {
       customers: prev.customers.filter((c) => c.id !== customerId),
       transactions: prev.transactions.filter((t) => t.customerId !== customerId),
     }));
-    if (activeAccount?.authMode === 'supabase' && target) {
+    if (activeAccount?.authMode === 'cloud' && target) {
       void queueEntityChange({
         storeId: activeAccount.id,
         entity: 'customer',
@@ -360,7 +343,7 @@ export default function App() {
           : [stamped, ...prev.transactions],
       };
     });
-    if (activeAccount?.authMode === 'supabase') {
+    if (activeAccount?.authMode === 'cloud') {
       void queueEntityChange({
         storeId: activeAccount.id,
         entity: 'transaction',
@@ -378,7 +361,7 @@ export default function App() {
       ...prev,
       transactions: prev.transactions.filter((t) => t.id !== txId),
     }));
-    if (activeAccount?.authMode === 'supabase' && target) {
+    if (activeAccount?.authMode === 'cloud' && target) {
       void queueEntityChange({
         storeId: activeAccount.id,
         entity: 'transaction',
@@ -393,7 +376,7 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const stamped = nextCurrencies.map((c) => ({...c, updatedAt: c.updatedAt || nowIso}));
     updateStoreData((prev) => ({...prev, currencies: stamped}));
-    if (activeAccount?.authMode === 'supabase') {
+    if (activeAccount?.authMode === 'cloud') {
       void Promise.all(
         stamped.map((c) =>
           queueEntityChange({
@@ -416,7 +399,7 @@ export default function App() {
       transactions: nextData.transactions.map((t) => ({...t, updatedAt: nowIso, deletedAt: null})),
     };
     updateStoreData(() => stampedData);
-    if (activeAccount?.authMode === 'supabase') {
+    if (activeAccount?.authMode === 'cloud') {
       void Promise.all([
         ...stampedData.currencies.map((c) =>
           queueEntityChange({

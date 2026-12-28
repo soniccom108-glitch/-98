@@ -1,12 +1,17 @@
 import {
   CloudBackupSummary,
   Currency,
-  Customer,
   StoreAccount,
   StoreLedgerData,
   SyncQueueItem,
-  Transaction,
 } from '../types/dinati';
+import {
+  callCreateBackupApi,
+  callListBackupsApi,
+  callRestoreBackupApi,
+  callSyncApi,
+} from './api';
+import { isFirebaseConfigured } from './firebase';
 import {
   enqueueSyncItem,
   getSyncMeta,
@@ -14,14 +19,13 @@ import {
   removeSyncQueueKeys,
   setSyncMeta,
 } from './offlineDb';
-import {formatSupabaseError, getSupabaseClient, isSupabaseConfigured} from './supabase';
 
 /**
  * Pure last-write-wins merge utility with tombstone support.
- * Used both during live Supabase sync and in automated unit tests.
+ * Used both during live cloud sync and in automated unit tests.
  */
 export function mergeRecordsByUpdatedAt<
-  T extends {id: string; updatedAt?: string; createdAt?: string; deletedAt?: string | null}
+  T extends { id: string; updatedAt?: string; createdAt?: string; deletedAt?: string | null }
 >(localList: T[], remoteList: T[]): T[] {
   const byId = new Map<string, T>();
   const ts = (item: T) =>
@@ -39,7 +43,7 @@ export function mergeRecordsByUpdatedAt<
   return Array.from(byId.values());
 }
 
-export function stripDeleted<T extends {deletedAt?: string | null}>(items: T[]): T[] {
+export function stripDeleted<T extends { deletedAt?: string | null }>(items: T[]): T[] {
   return items.filter((i) => !i.deletedAt);
 }
 
@@ -79,22 +83,17 @@ export interface SyncResult {
   error?: string;
 }
 
-function currencyRowId(userId: string, code: string): string {
-  return `${userId}_${code.trim().toUpperCase()}`;
-}
-
-export async function pushAndPullSupabase(
+export async function pushAndPullCloud(
   account: StoreAccount,
   localData: StoreLedgerData
 ): Promise<SyncResult> {
-  const client = getSupabaseClient();
-  if (!client || !isSupabaseConfigured || account.authMode !== 'supabase') {
+  if (!isFirebaseConfigured || account.authMode !== 'cloud') {
     return {
       ok: false,
       mergedData: localData,
       pendingCount: 0,
       syncedAt: null,
-      error: 'المزامنة السحابية غير مفعلة — أضف إعدادات Supabase في ملف البيئة.',
+      error: 'الحساب يعمل بالوضع المحلي حالياً.',
     };
   }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -109,161 +108,30 @@ export async function pushAndPullSupabase(
 
   try {
     const queue = await listSyncQueue(account.id);
-    const processedKeys: string[] = [];
+    const snapshot = await callSyncApi(queue);
 
-    // Push currencies -> customers -> transactions to preserve FK order
-    const ordered = [...queue].sort((a, b) => {
-      const rank = {profile: 0, currency: 1, customer: 2, transaction: 3};
-      return rank[a.entity] - rank[b.entity];
-    });
-
-    for (const item of ordered) {
-      if (item.entity === 'profile') {
-        const p = item.payload as Partial<StoreAccount>;
-        const {error} = await client
-          .from('profiles')
-          .update({
-            store_name: p.storeName,
-            owner_name: p.ownerName,
-            phone: p.phone,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', account.id);
-        if (error) throw error;
-        processedKeys.push(item.key);
-      } else if (item.entity === 'currency') {
-        const c = item.payload as Currency;
-        const {error} = await client.from('currencies').upsert(
-          {
-            id: currencyRowId(account.id, c.code),
-            user_id: account.id,
-            code: c.code,
-            name: c.name,
-            symbol: c.symbol,
-            rate_to_base: c.rateToBase,
-            is_default: Boolean(c.isDefault),
-            deleted_at: item.operation === 'delete' ? new Date().toISOString() : c.deletedAt || null,
-            updated_at: c.updatedAt || new Date().toISOString(),
-          },
-          {onConflict: 'user_id,code'}
-        );
-        if (error) throw error;
-        processedKeys.push(item.key);
-      } else if (item.entity === 'customer') {
-        const c = item.payload as Customer;
-        const {error} = await client.from('customers').upsert(
-          {
-            id: c.id,
-            user_id: account.id,
-            name: c.name,
-            phone: c.phone,
-            address: c.address,
-            notes: c.notes,
-            deleted_at: item.operation === 'delete' ? c.deletedAt || new Date().toISOString() : null,
-            created_at: c.createdAt,
-            updated_at: c.updatedAt || new Date().toISOString(),
-          },
-          {onConflict: 'id'}
-        );
-        if (error) throw error;
-        processedKeys.push(item.key);
-      } else if (item.entity === 'transaction') {
-        const t = item.payload as Transaction;
-        const {error} = await client.from('transactions').upsert(
-          {
-            id: t.id,
-            user_id: account.id,
-            customer_id: t.customerId,
-            type: t.type,
-            items: t.items,
-            note: t.note,
-            amount: t.amount,
-            currency_code: t.currencyCode,
-            currency_symbol: t.currencySymbol,
-            exchange_rate_snapshot: t.exchangeRateSnapshot,
-            base_amount: t.baseAmount,
-            tx_date: t.date,
-            tx_time: t.time,
-            deleted_at: item.operation === 'delete' ? t.deletedAt || new Date().toISOString() : null,
-            created_at: t.createdAt,
-            updated_at: t.updatedAt || new Date().toISOString(),
-          },
-          {onConflict: 'id'}
-        );
-        if (error) throw error;
-        processedKeys.push(item.key);
-      }
-    }
-
+    // Clear only queue keys that were accepted by the server.
+    const acceptedSet = new Set(snapshot.acceptedKeys);
+    const processedKeys = queue
+      .filter((item) => acceptedSet.has(`${item.entity}:${item.entityId}`))
+      .map((item) => item.key);
     await removeSyncQueueKeys(account.id, processedKeys);
 
-    // Pull authoritative remote state (RLS scopes automatically to auth.uid())
-    const [currRes, custRes, txRes] = await Promise.all([
-      client.from('currencies').select('*').eq('user_id', account.id),
-      client.from('customers').select('*').eq('user_id', account.id),
-      client.from('transactions').select('*').eq('user_id', account.id),
-    ]);
-
-    if (currRes.error) throw currRes.error;
-    if (custRes.error) throw custRes.error;
-    if (txRes.error) throw txRes.error;
-
-    const remoteCurrencies: (Currency & {id: string})[] = (currRes.data || []).map((row) => ({
-      id: row.code as string,
-      code: row.code as string,
-      name: row.name as string,
-      symbol: row.symbol as string,
-      rateToBase: Number(row.rate_to_base),
-      isDefault: Boolean(row.is_default),
-      updatedAt: row.updated_at as string,
-      deletedAt: (row.deleted_at as string | null) ?? null,
-    }));
-
-    const remoteCustomers: Customer[] = (custRes.data || []).map((row) => ({
-      id: row.id as string,
-      name: row.name as string,
-      phone: (row.phone as string) || '',
-      address: (row.address as string) || '',
-      notes: (row.notes as string) || '',
-      createdAt: row.created_at as string,
-      updatedAt: row.updated_at as string,
-      deletedAt: (row.deleted_at as string | null) ?? null,
-    }));
-
-    const remoteTransactions: Transaction[] = (txRes.data || []).map((row) => ({
-      id: row.id as string,
-      customerId: row.customer_id as string,
-      type: row.type as 'debt' | 'payment',
-      items: Array.isArray(row.items) ? row.items : [],
-      note: (row.note as string) || '',
-      amount: Number(row.amount),
-      currencyCode: row.currency_code as string,
-      currencySymbol: row.currency_symbol as string,
-      exchangeRateSnapshot: Number(row.exchange_rate_snapshot),
-      baseAmount: Number(row.base_amount),
-      date: String(row.tx_date),
-      time: String(row.tx_time || '00:00'),
-      createdAt: row.created_at as string,
-      updatedAt: row.updated_at as string,
-      deletedAt: (row.deleted_at as string | null) ?? null,
-    }));
-
-    const localCurrWithIds: (Currency & {id: string})[] = localData.currencies.map((c) => ({
+    const localCurrWithIds: (Currency & { id: string })[] = localData.currencies.map((c) => ({
       ...c,
       id: c.code,
     }));
     const mergedCurrencies = stripDeleted(
-      mergeRecordsByUpdatedAt(localCurrWithIds, remoteCurrencies)
+      mergeRecordsByUpdatedAt(localCurrWithIds, snapshot.currencies)
     );
     const mergedCustomers = stripDeleted(
-      mergeRecordsByUpdatedAt(localData.customers, remoteCustomers)
+      mergeRecordsByUpdatedAt(localData.customers, snapshot.customers)
     );
     const mergedTransactions = stripDeleted(
-      mergeRecordsByUpdatedAt(localData.transactions, remoteTransactions)
+      mergeRecordsByUpdatedAt(localData.transactions, snapshot.transactions)
     );
 
-    const syncedAt = new Date().toISOString();
-    await setSyncMeta(`last_sync_${account.id}`, syncedAt);
+    await setSyncMeta(`last_sync_${account.id}`, snapshot.syncedAt);
 
     return {
       ok: true,
@@ -273,7 +141,7 @@ export async function pushAndPullSupabase(
         transactions: mergedTransactions,
       },
       pendingCount: await getPendingSyncCount(account.id),
-      syncedAt,
+      syncedAt: snapshot.syncedAt,
     };
   } catch (err) {
     return {
@@ -281,7 +149,7 @@ export async function pushAndPullSupabase(
       mergedData: localData,
       pendingCount: await getPendingSyncCount(account.id),
       syncedAt: await getLastSyncedAt(account.id),
-      error: formatSupabaseError(err),
+      error: err instanceof Error ? err.message : 'تعذرت المزامنة حالياً.',
     };
   }
 }
@@ -290,86 +158,56 @@ export async function createCloudBackup(
   account: StoreAccount,
   data: StoreLedgerData,
   label = 'نسخة سحابية يدوية'
-): Promise<{ok: boolean; backup?: CloudBackupSummary; error?: string}> {
-  const client = getSupabaseClient();
-  if (!client || account.authMode !== 'supabase') {
-    return {ok: false, error: 'النسخ السحابي يتطلب ربط Supabase وتسجيل الدخول السحابي.'};
+): Promise<{ ok: boolean; backup?: CloudBackupSummary; error?: string }> {
+  if (!isFirebaseConfigured || account.authMode !== 'cloud') {
+    return { ok: false, error: 'النسخ السحابي يتطلب تسجيل الدخول بحساب سحابي.' };
   }
-  const {data: inserted, error} = await client
-    .from('cloud_backups')
-    .insert({
-      user_id: account.id,
-      label: label.trim() || 'نسخة سحابية',
-      app_version: '2.0.0',
-      customer_count: data.customers.length,
-      transaction_count: data.transactions.length,
-      payload: data,
-    })
-    .select('id, label, app_version, customer_count, transaction_count, created_at')
-    .single();
-  if (error || !inserted) {
-    return {ok: false, error: formatSupabaseError(error)};
+  try {
+    const backup = await callCreateBackupApi(label.trim() || 'نسخة سحابية', data);
+    return { ok: true, backup };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'تعذر حفظ النسخة الاحتياطية.',
+    };
   }
-  return {
-    ok: true,
-    backup: {
-      id: inserted.id as string,
-      label: inserted.label as string,
-      appVersion: inserted.app_version as string,
-      customerCount: Number(inserted.customer_count),
-      transactionCount: Number(inserted.transaction_count),
-      createdAt: inserted.created_at as string,
-    },
-  };
 }
 
 export async function listCloudBackups(
   account: StoreAccount
-): Promise<{ok: boolean; backups: CloudBackupSummary[]; error?: string}> {
-  const client = getSupabaseClient();
-  if (!client || account.authMode !== 'supabase') {
-    return {ok: false, backups: [], error: 'النسخ السحابي يتطلب ربط Supabase.'};
+): Promise<{ ok: boolean; backups: CloudBackupSummary[]; error?: string }> {
+  if (!isFirebaseConfigured || account.authMode !== 'cloud') {
+    return { ok: false, backups: [], error: 'النسخ السحابي يتطلب تسجيل الدخول بحساب سحابي.' };
   }
-  const {data, error} = await client
-    .from('cloud_backups')
-    .select('id, label, app_version, customer_count, transaction_count, created_at')
-    .eq('user_id', account.id)
-    .order('created_at', {ascending: false})
-    .limit(20);
-  if (error) return {ok: false, backups: [], error: formatSupabaseError(error)};
-  return {
-    ok: true,
-    backups: (data || []).map((row) => ({
-      id: row.id as string,
-      label: row.label as string,
-      appVersion: row.app_version as string,
-      customerCount: Number(row.customer_count),
-      transactionCount: Number(row.transaction_count),
-      createdAt: row.created_at as string,
-    })),
-  };
+  try {
+    const backups = await callListBackupsApi();
+    return { ok: true, backups };
+  } catch (err) {
+    return {
+      ok: false,
+      backups: [],
+      error: err instanceof Error ? err.message : 'تعذر تحميل قائمة النسخ الاحتياطية.',
+    };
+  }
 }
 
 export async function restoreCloudBackupById(
   account: StoreAccount,
   backupId: string
-): Promise<{ok: boolean; data?: StoreLedgerData; error?: string}> {
-  const client = getSupabaseClient();
-  if (!client || account.authMode !== 'supabase') {
-    return {ok: false, error: 'الاستعادة السحابية تتطلب ربط Supabase.'};
+): Promise<{ ok: boolean; data?: StoreLedgerData; error?: string }> {
+  if (!isFirebaseConfigured || account.authMode !== 'cloud') {
+    return { ok: false, error: 'الاستعادة السحابية تتطلب تسجيل الدخول بحساب سحابي.' };
   }
-  const {data, error} = await client
-    .from('cloud_backups')
-    .select('payload')
-    .eq('id', backupId)
-    .eq('user_id', account.id)
-    .single();
-  if (error || !data?.payload) {
-    return {ok: false, error: formatSupabaseError(error || 'لم يتم العثور على النسخة.')};
+  try {
+    const payload = await callRestoreBackupApi(backupId);
+    if (!Array.isArray(payload.customers) || !Array.isArray(payload.transactions)) {
+      return { ok: false, error: 'محتوى النسخة السحابية غير صالح.' };
+    }
+    return { ok: true, data: payload };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'تعذرت الاستعادة من السحابة.',
+    };
   }
-  const payload = data.payload as StoreLedgerData;
-  if (!Array.isArray(payload.customers) || !Array.isArray(payload.transactions)) {
-    return {ok: false, error: 'محتوى النسخة السحابية غير صالح.'};
-  }
-  return {ok: true, data: payload};
 }

@@ -6,7 +6,7 @@ export type StatementPeriod = 'daily' | 'monthly' | 'yearly' | 'custom' | 'all';
 
 export type UserRole = 'merchant' | 'owner';
 
-export type AuthMode = 'local' | 'supabase';
+export type AuthMode = 'local' | 'cloud' | 'supabase';
 
 export type SyncState = 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'local_only';
 
