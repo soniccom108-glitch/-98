@@ -1,35 +1,51 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {
   Ban,
   Check,
   Copy,
+  History,
   KeyRound,
   Lock,
   MessageCircle,
   Plus,
+  ScrollText,
+  Search,
   Settings,
   Shield,
   Store,
   X,
 } from 'lucide-react';
 import {
-  formatDateAr,
-  normalizePhoneForWhatsApp,
-} from '../lib/format';
+  activateAdminSubscription,
+  cancelAdminSubscription,
+  fetchAdminAccounts,
+  fetchAdminActivityLogs,
+  fetchAdminSubscriptionHistory,
+  updateAdminSupportPhone,
+} from '../lib/admin';
+import {hashSecret, verifySecret} from '../lib/crypto';
+import {formatDateAr, normalizePhoneForWhatsApp} from '../lib/format';
 import {
   LICENSE_PLANS,
+  appendLocalAdminLog,
+  calculateSubscriptionExpiry,
   generateLicenseKey,
   getAccounts,
   getAdminSettings,
   getDaysRemaining,
   getLicenses,
+  getLocalAdminLogs,
   getPlanSpec,
   saveAccounts,
   saveAdminSettings,
   saveLicenses,
 } from '../lib/storage';
+import {isSupabaseConfigured} from '../lib/supabase';
 import {
+  AdminAccountRow,
+  AdminActivityEntry,
   AdminSettings,
+  AdminSubscriptionHistoryRow,
   LicensePlanId,
   LicenseRecord,
   StoreAccount,
@@ -39,59 +55,226 @@ interface AdminPanelModalProps {
   open: boolean;
   onClose: () => void;
   onDataUpdated: () => void;
+  currentAccount?: StoreAccount | null;
 }
+
+type AdminTab = 'stores' | 'licenses' | 'history' | 'logs' | 'settings';
 
 export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   open,
   onClose,
   onDataUpdated,
+  currentAccount,
 }) => {
-  const [authenticated, setAuthenticated] = useState(false);
-  const [loginUser, setLoginUser] = useState('');
-  const [loginPass, setLoginPass] = useState('');
+  const isCloudOwner = Boolean(
+    isSupabaseConfigured && currentAccount?.authMode === 'supabase'
+  );
+
+  const [localAuth, setLocalAuth] = useState(false);
+  const [passInput, setPassInput] = useState('');
+  const [confirmPassInput, setConfirmPassInput] = useState('');
   const [loginErr, setLoginErr] = useState('');
 
-  const [tab, setTab] = useState<'licenses' | 'stores' | 'settings'>('licenses');
+  const [tab, setTab] = useState<AdminTab>('stores');
+  const [search, setSearch] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ok: boolean; text: string} | null>(null);
+
+  // Cloud state
+  const [cloudAccounts, setCloudAccounts] = useState<AdminAccountRow[]>([]);
+  const [cloudHistory, setCloudHistory] = useState<AdminSubscriptionHistoryRow[]>([]);
+  const [cloudLogs, setCloudLogs] = useState<AdminActivityEntry[]>([]);
+
+  // Local state
   const [licenses, setLicenses] = useState<LicenseRecord[]>([]);
-  const [accounts, setAccounts] = useState<StoreAccount[]>([]);
+  const [localAccounts, setLocalAccounts] = useState<StoreAccount[]>([]);
+  const [localLogs, setLocalLogs] = useState<AdminActivityEntry[]>([]);
   const [settings, setSettings] = useState<AdminSettings>(() => getAdminSettings());
 
-  const [newPlan, setNewPlan] = useState<LicensePlanId>('monthly');
-  const [assignStoreId, setAssignStoreId] = useState<string>('');
+  const [newPlan, setNewPlan] = useState<Exclude<LicensePlanId, 'trial'>>('monthly');
+  const [assignStoreId, setAssignStoreId] = useState('');
+  const [activationNote, setActivationNote] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [notice, setNotice] = useState('');
+
+  const needsFirstRunClaim = !isCloudOwner && !settings.ownerPassHash;
+  const authorized = isCloudOwner ? currentAccount?.role === 'owner' : localAuth;
+
+  const loadLocalData = useCallback(() => {
+    setLicenses(getLicenses());
+    setLocalAccounts(getAccounts());
+    setLocalLogs(getLocalAdminLogs());
+    setSettings(getAdminSettings());
+  }, []);
+
+  const loadCloudData = useCallback(async () => {
+    if (!isCloudOwner || currentAccount?.role !== 'owner') return;
+    setBusy(true);
+    setNotice(null);
+    const [accRes, histRes, logsRes] = await Promise.all([
+      fetchAdminAccounts(search),
+      fetchAdminSubscriptionHistory(),
+      fetchAdminActivityLogs(100),
+    ]);
+    setBusy(false);
+    if (!accRes.ok) {
+      setNotice({ok: false, text: accRes.error || 'تعذر تحميل الحسابات.'});
+    } else {
+      setCloudAccounts(accRes.rows);
+    }
+    if (histRes.ok) setCloudHistory(histRes.rows);
+    if (logsRes.ok) setCloudLogs(logsRes.rows);
+  }, [isCloudOwner, currentAccount?.role, search]);
 
   useEffect(() => {
-    if (open) {
-      setLicenses(getLicenses());
-      setAccounts(getAccounts());
-      setSettings(getAdminSettings());
-      setNotice('');
-      setLoginErr('');
+    if (!open) return;
+    setLoginErr('');
+    setNotice(null);
+    loadLocalData();
+    if (isCloudOwner && currentAccount?.role === 'owner') {
+      void loadCloudData();
     }
-  }, [open]);
+  }, [open, isCloudOwner, currentAccount?.role, loadLocalData, loadCloudData]);
 
   if (!open) return null;
 
-  const refreshLists = () => {
-    setLicenses(getLicenses());
-    setAccounts(getAccounts());
+  const handleFirstRunClaim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginErr('');
+    if (passInput.length < 8) {
+      setLoginErr('يجب أن تتكون كلمة مرور المالك من 8 أحرف على الأقل.');
+      return;
+    }
+    if (passInput !== confirmPassInput) {
+      setLoginErr('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+    const ownerPassHash = await hashSecret(passInput);
+    const next = {...getAdminSettings(), ownerPassHash};
+    saveAdminSettings(next);
+    setSettings(next);
+    setLocalAuth(true);
+    setPassInput('');
+    setConfirmPassInput('');
+    appendLocalAdminLog({
+      actorEmail: 'local_owner',
+      targetStoreName: 'النظام',
+      action: 'owner_passcode_initialized',
+      details: {},
+    });
+    loadLocalData();
+  };
+
+  const handleLocalLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginErr('');
+    const current = getAdminSettings();
+    const ok = await verifySecret(passInput, current.ownerPassHash);
+    if (!ok) {
+      setLoginErr('كلمة مرور المالك غير صحيحة.');
+      return;
+    }
+    setLocalAuth(true);
+    setPassInput('');
+    loadLocalData();
+  };
+
+  const handleCloudActivate = async (userId: string, storeName: string) => {
+    setBusy(true);
+    const res = await activateAdminSubscription(userId, newPlan, activationNote);
+    setBusy(false);
+    if (!res.ok) {
+      setNotice({ok: false, text: res.error || 'تعذر تفعيل الاشتراك.'});
+      return;
+    }
+    const planLabel = getPlanSpec(newPlan)?.nameAr || newPlan;
+    setNotice({ok: true, text: `تم تفعيل باقة «${planLabel}» لمتجر «${storeName}».`});
+    setActivationNote('');
+    await loadCloudData();
     onDataUpdated();
   };
 
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    const current = getAdminSettings();
-    if (
-      loginUser.trim() === current.adminUsername &&
-      loginPass === current.adminPassword
-    ) {
-      setAuthenticated(true);
-      setLoginErr('');
-      refreshLists();
-    } else {
-      setLoginErr('بيانات الدخول غير صحيحة.');
+  const handleCloudCancel = async (subId: string, storeName: string) => {
+    setBusy(true);
+    const res = await cancelAdminSubscription(subId, 'إلغاء يدوي من مركز المالك');
+    setBusy(false);
+    if (!res.ok) {
+      setNotice({ok: false, text: res.error || 'تعذر إلغاء الاشتراك.'});
+      return;
     }
+    setNotice({ok: true, text: `تم إلغاء الاشتراك النشط لمتجر «${storeName}».`});
+    await loadCloudData();
+    onDataUpdated();
+  };
+
+  const handleLocalActivateDirect = (storeId: string) => {
+    const spec = getPlanSpec(newPlan);
+    if (!spec) return;
+    const now = new Date();
+    const expiresAt = calculateSubscriptionExpiry(newPlan, now);
+    const key = generateLicenseKey(newPlan);
+    const accounts = getAccounts();
+    const target = accounts.find((a) => a.id === storeId);
+    if (!target) return;
+
+    const record: LicenseRecord = {
+      key,
+      plan: newPlan,
+      priceUsd: spec.priceUsd,
+      durationDays: spec.durationDays,
+      status: 'active',
+      assignedStoreId: target.id,
+      assignedStoreName: target.storeName,
+      createdAt: now.toISOString(),
+      activatedAt: now.toISOString(),
+      expiresAt,
+    };
+    saveLicenses([record, ...getLicenses()]);
+    saveAccounts(
+      accounts.map((a) =>
+        a.id === target.id
+          ? {
+              ...a,
+              licenseKey: key,
+              licensePlan: newPlan,
+              licenseStatus: 'active',
+              licenseExpiresAt: expiresAt,
+              updatedAt: now.toISOString(),
+            }
+          : a
+      )
+    );
+    appendLocalAdminLog({
+      actorEmail: 'local_owner',
+      targetStoreName: target.storeName,
+      action: 'subscription_activated',
+      details: {plan: newPlan, priceUsd: spec.priceUsd, key},
+    });
+    setNotice({
+      ok: true,
+      text: `تم تفعيل باقة «${spec.nameAr}» ($${spec.priceUsd}) لمتجر «${target.storeName}».`,
+    });
+    loadLocalData();
+    onDataUpdated();
+  };
+
+  const handleLocalCancelStore = (storeId: string) => {
+    const accounts = getAccounts();
+    const target = accounts.find((a) => a.id === storeId);
+    if (!target) return;
+    saveAccounts(
+      accounts.map((a) =>
+        a.id === target.id ? {...a, licenseStatus: 'cancelled', updatedAt: new Date().toISOString()} : a
+      )
+    );
+    appendLocalAdminLog({
+      actorEmail: 'local_owner',
+      targetStoreName: target.storeName,
+      action: 'subscription_cancelled',
+      details: {key: target.licenseKey},
+    });
+    setNotice({ok: true, text: `تم إلغاء اشتراك متجر «${target.storeName}».`});
+    loadLocalData();
+    onDataUpdated();
   };
 
   const handleGenerateKey = () => {
@@ -99,11 +282,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     if (!spec) return;
     const key = generateLicenseKey(newPlan);
     const now = new Date();
-    const selectedStore = accounts.find((a) => a.id === assignStoreId) || null;
-    const expiresAt =
-      selectedStore && spec.durationDays !== null
-        ? new Date(now.getTime() + spec.durationDays * 86400000).toISOString()
-        : null;
+    const selectedStore = localAccounts.find((a) => a.id === assignStoreId) || null;
+    const expiresAt = selectedStore ? calculateSubscriptionExpiry(newPlan, now) : null;
 
     const record: LicenseRecord = {
       key,
@@ -117,37 +297,65 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       activatedAt: selectedStore ? now.toISOString() : null,
       expiresAt,
     };
-
-    const updatedLicenses = [record, ...licenses];
-    saveLicenses(updatedLicenses);
+    saveLicenses([record, ...licenses]);
 
     if (selectedStore) {
-      const updatedAccounts = accounts.map((a) =>
-        a.id === selectedStore.id
-          ? {
-              ...a,
-              licenseKey: record.key,
-              licensePlan: record.plan,
-              licenseExpiresAt: record.expiresAt,
-            }
-          : a
+      saveAccounts(
+        localAccounts.map((a) =>
+          a.id === selectedStore.id
+            ? {
+                ...a,
+                licenseKey: key,
+                licensePlan: newPlan,
+                licenseStatus: 'active',
+                licenseExpiresAt: expiresAt,
+                updatedAt: now.toISOString(),
+              }
+            : a
+        )
       );
-      saveAccounts(updatedAccounts);
-      setNotice(`تم توليد وتفعيل المفتاح ${key} لمتجر «${selectedStore.storeName}».`);
-    } else {
-      setNotice(`تم توليد مفتاح ترخيص جديد: ${key}`);
     }
 
-    refreshLists();
+    appendLocalAdminLog({
+      actorEmail: 'local_owner',
+      targetStoreName: selectedStore?.storeName || 'مفتاح حر',
+      action: 'license_generated',
+      details: {plan: newPlan, priceUsd: spec.priceUsd, key},
+    });
+    setNotice({ok: true, text: `تم توليد مفتاح ${spec.nameAr} ($${spec.priceUsd}): ${key}`});
+    loadLocalData();
+    onDataUpdated();
   };
 
-  const handleRevoke = (key: string) => {
-    const updated = licenses.map((l) =>
-      l.key === key ? {...l, status: 'revoked' as const} : l
-    );
-    saveLicenses(updated);
-    refreshLists();
-    setNotice(`تم إلغاء المفتاح ${key}.`);
+  const handleRevokeKey = (key: string) => {
+    saveLicenses(licenses.map((l) => (l.key === key ? {...l, status: 'revoked'} : l)));
+    appendLocalAdminLog({
+      actorEmail: 'local_owner',
+      targetStoreName: 'ترخيص',
+      action: 'license_revoked',
+      details: {key},
+    });
+    setNotice({ok: true, text: `تم إلغاء المفتاح ${key}.`});
+    loadLocalData();
+    onDataUpdated();
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPhone = normalizePhoneForWhatsApp(settings.supportPhone);
+    if (isCloudOwner) {
+      setBusy(true);
+      const res = await updateAdminSupportPhone(cleanPhone);
+      setBusy(false);
+      if (!res.ok) {
+        setNotice({ok: false, text: res.error || 'تعذر حفظ رقم التواصل.'});
+        return;
+      }
+      await loadCloudData();
+    }
+    saveAdminSettings({...settings, supportPhone: cleanPhone});
+    setNotice({ok: true, text: 'تم حفظ رقم تواصل الإدارة وإعدادات النظام بنجاح.'});
+    onDataUpdated();
   };
 
   const handleCopy = async (text: string) => {
@@ -156,55 +364,83 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       setCopiedKey(text);
       setTimeout(() => setCopiedKey(null), 1600);
     } catch {
-      setNotice('تعذر النسخ التلقائي — يمكنك تحديد المفتاح ونسخه يدوياً.');
+      setNotice({ok: false, text: 'تعذر النسخ التلقائي — حدد النص وانسخه يدوياً.'});
     }
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
-    e.preventDefault();
-    saveAdminSettings({
-      ...settings,
-      adminUsername: settings.adminUsername.trim() || 'abood2004',
-      supportPhone: normalizePhoneForWhatsApp(settings.supportPhone),
-    });
-    setNotice('تم حفظ إعدادات الإدارة والروابط بنجاح.');
-    onDataUpdated();
-  };
+  const filteredLocalAccounts = localAccounts.filter((a) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      a.storeName.toLowerCase().includes(q) ||
+      a.username.toLowerCase().includes(q) ||
+      (a.phone || '').includes(q) ||
+      (a.email || '').toLowerCase().includes(q)
+    );
+  });
 
-  const activeCount = licenses.filter((l) => l.status === 'active').length;
-  const unusedCount = licenses.filter((l) => l.status === 'unused').length;
+  const displayedLogs = isCloudOwner ? cloudLogs : localLogs;
 
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden dinati-enter">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-5xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 dark:border-gold-500/30 bg-white dark:bg-charcoal shadow-2xl overflow-hidden dinati-enter">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-slate-200 dark:border-forest-800 bg-slate-50 dark:bg-forest-950">
           <div className="flex items-center gap-2.5">
-            <Shield className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-              لوحة الإدارة والتراخيص
-            </h2>
+            <Shield className="h-5 w-5 text-gold-600 dark:text-gold-400" />
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-[#f5f1e6]">
+                مركز إدارة المالك (Owner Admin Center)
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isCloudOwner
+                  ? 'صلاحيات محمية على خادم قاعدة البيانات (Supabase RLS / RPC)'
+                  : 'الوضع المحلي — اربط Supabase لتطبيق الصلاحيات السحابية بين الأجهزة'}
+              </p>
+            </div>
           </div>
           <button
             type="button"
-            onClick={() => {
-              onClose();
-            }}
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            onClick={onClose}
+            className="p-2 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-forest-900 cursor-pointer"
             aria-label="إغلاق"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {!authenticated ? (
-          <form onSubmit={handleLogin} className="p-6 sm:p-8 max-w-sm mx-auto w-full space-y-4">
+        {/* Cloud non-owner hard rejection */}
+        {isCloudOwner && currentAccount?.role !== 'owner' ? (
+          <div className="p-10 text-center space-y-3 max-w-md mx-auto">
+            <div className="mx-auto h-12 w-12 rounded-full bg-red-500/10 flex items-center justify-center">
+              <Lock className="h-6 w-6 text-red-500" />
+            </div>
+            <h3 className="font-display text-lg font-bold text-slate-900 dark:text-[#f5f1e6]">
+              وصول مرفوض — صلاحية المالك فقط
+            </h3>
+            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+              يتم التحقق من صلاحيات الإدارة على خادم Supabase (`role = 'owner'`). حسابك الحالي
+              مسجل بدور تاجر ولا يملك صلاحية الوصول إلى هذه اللوحة.
+            </p>
+          </div>
+        ) : !authorized ? (
+          <form
+            onSubmit={(e) =>
+              void (needsFirstRunClaim ? handleFirstRunClaim(e) : handleLocalLogin(e))
+            }
+            className="p-6 sm:p-8 max-w-sm mx-auto w-full space-y-4"
+          >
             <div className="text-center mb-2">
-              <div className="mx-auto mb-3 h-11 w-11 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
-                <Lock className="h-5 w-5 text-slate-700 dark:text-slate-300" />
+              <div className="mx-auto mb-3 h-11 w-11 rounded-full bg-forest-900/10 dark:bg-forest-900 flex items-center justify-center">
+                <Lock className="h-5 w-5 text-forest-700 dark:text-gold-400" />
               </div>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                أدخل بيانات مسؤول ديناتي للوصول إلى التراخيص وإعدادات النظام.
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-[#f5f1e6]">
+                {needsFirstRunClaim ? 'تعيين كلمة مرور المالك (أول تشغيل)' : 'تسجيل دخول المالك'}
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                {needsFirstRunClaim
+                  ? 'لا توجد كلمات مرور مضمّنة في الكود. اختر كلمة مرور قوية لإدارة هذا الجهاز محلياً (تُحفظ مشفرة بـ SHA-256).'
+                  : 'أدخل كلمة مرور المالك المحلية للمتابعة.'}
               </p>
             </div>
 
@@ -216,116 +452,288 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                اسم المستخدم
-              </label>
-              <input
-                type="text"
-                dir="ltr"
-                required
-                value={loginUser}
-                onChange={(e) => setLoginUser(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 text-start"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                كلمة المرور
+                {needsFirstRunClaim ? 'كلمة مرور المالك الجديدة (8 أحرف فأكثر)' : 'كلمة مرور المالك'}
               </label>
               <input
                 type="password"
                 dir="ltr"
                 required
-                value={loginPass}
-                onChange={(e) => setLoginPass(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 text-start"
+                minLength={needsFirstRunClaim ? 8 : 1}
+                value={passInput}
+                onChange={(e) => setPassInput(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] text-start"
               />
             </div>
 
+            {needsFirstRunClaim && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  تأكيد كلمة المرور
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  minLength={8}
+                  value={confirmPassInput}
+                  onChange={(e) => setConfirmPassInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] text-start"
+                />
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full rounded-lg bg-slate-900 dark:bg-emerald-700 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:hover:bg-emerald-800 transition-colors cursor-pointer"
+              className="w-full rounded-lg bg-forest-700 dark:bg-gold-500 py-2.5 text-sm font-bold text-white dark:text-obsidian hover:bg-forest-800 dark:hover:bg-gold-400 cursor-pointer"
             >
-              دخول المسؤول
+              {needsFirstRunClaim ? 'حفظ والدخول' : 'دخول المالك'}
             </button>
           </form>
         ) : (
           <div className="flex-1 flex flex-col overflow-hidden">
-            {/* Tabs & Summary strip */}
-            <div className="px-6 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 bg-slate-50 dark:bg-slate-950/60">
-              <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1">
-                <button
-                  type="button"
-                  onClick={() => setTab('licenses')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    tab === 'licenses'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>التراخيص ({licenses.length})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('stores')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    tab === 'stores'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <Store className="h-3.5 w-3.5" />
-                  <span>المتاجر المسجلة ({accounts.length})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('settings')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    tab === 'settings'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                  <span>الإعدادات والروابط</span>
-                </button>
+            {/* Navigation Tabs */}
+            <div className="px-6 py-3 border-b border-slate-200 dark:border-forest-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-obsidian/70">
+              <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-forest-950 p-1">
+                {(
+                  [
+                    {id: 'stores', label: 'الحسابات', icon: Store},
+                    ...(isCloudOwner
+                      ? []
+                      : [{id: 'licenses' as AdminTab, label: 'المفاتيح', icon: KeyRound}]),
+                    {id: 'history', label: 'سجل الاشتراكات', icon: History},
+                    {id: 'logs', label: 'سجل النشاط', icon: ScrollText},
+                    {id: 'settings', label: 'التواصل والإعدادات', icon: Settings},
+                  ] as {id: AdminTab; label: string; icon: React.ComponentType<{className?: string}>}[]
+                ).map((t) => {
+                  const Icon = t.icon;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setTab(t.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        tab === t.id
+                          ? 'bg-white dark:bg-forest-800 text-slate-900 dark:text-gold-300 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                <span>نشطة: {activeCount}</span>
-                <span aria-hidden="true">·</span>
-                <span>غير مستخدمة: {unusedCount}</span>
+              <div className="text-xs font-mono text-gold-600 dark:text-gold-400 tabular-nums">
+                $13 · $35 · $220 · $399
               </div>
             </div>
 
             {notice && (
-              <div className="mx-6 mt-4 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/50 px-3.5 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-3">
-                <span>{notice}</span>
+              <div
+                className={`mx-6 mt-4 rounded-lg border px-3.5 py-2 text-xs flex items-center justify-between gap-3 ${
+                  notice.ok
+                    ? 'border-emerald-200 dark:border-gold-500/40 bg-emerald-50 dark:bg-forest-950 text-emerald-800 dark:text-gold-300'
+                    : 'border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                }`}
+              >
+                <span>{notice.text}</span>
                 <button
                   type="button"
-                  onClick={() => setNotice('')}
-                  className="text-emerald-700 dark:text-emerald-300 cursor-pointer"
-                  aria-label="إخفاء الإشعار"
+                  onClick={() => setNotice(null)}
+                  className="cursor-pointer"
+                  aria-label="إغلاق التنبيه"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
-              {tab === 'licenses' && (
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {/* Accounts & manual subscription activation */}
+              {tab === 'stores' && (
                 <>
-                  {/* Generator bar */}
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pb-5 border-b border-slate-200 dark:border-slate-800 items-end">
-                    <div className="sm:col-span-4">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end pb-4 border-b border-slate-200 dark:border-forest-800">
+                    <div className="md:col-span-5 relative">
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                        الباقة المطلوبة
+                        بحث في الحسابات
+                      </label>
+                      <Search className="h-4 w-4 text-slate-400 absolute right-3 bottom-2.5 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="اسم المتجر أو البريد أو الهاتف..."
+                        className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian pr-9 pl-3 py-2 text-sm text-slate-900 dark:text-[#f5f1e6]"
+                      />
+                    </div>
+                    <div className="md:col-span-4">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        الباقة المراد تفعيلها يدوياً
                       </label>
                       <select
                         value={newPlan}
-                        onChange={(e) => setNewPlan(e.target.value as LicensePlanId)}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                        onChange={(e) =>
+                          setNewPlan(e.target.value as Exclude<LicensePlanId, 'trial'>)
+                        }
+                        className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2 text-sm text-slate-900 dark:text-[#f5f1e6]"
+                      >
+                        {LICENSE_PLANS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.nameAr} — ${p.priceUsd} ({p.durationLabelAr})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="md:col-span-3">
+                      {isCloudOwner ? (
+                        <button
+                          type="button"
+                          onClick={() => void loadCloudData()}
+                          disabled={busy}
+                          className="w-full rounded-lg bg-forest-700 dark:bg-forest-800 py-2 text-sm font-medium text-white dark:text-gold-300 hover:bg-forest-800 cursor-pointer"
+                        >
+                          {busy ? 'جاري التحديث...' : 'تحديث القائمة'}
+                        </button>
+                      ) : (
+                        <input
+                          type="text"
+                          value={activationNote}
+                          onChange={(e) => setActivationNote(e.target.value)}
+                          placeholder="ملاحظة الدفع (اختياري)"
+                          className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2 text-sm text-slate-900 dark:text-[#f5f1e6]"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-forest-800 text-xs text-slate-500 dark:text-slate-400">
+                          <th className="py-2.5 px-2 text-start font-medium">المتجر</th>
+                          <th className="py-2.5 px-2 text-start font-medium">المعرّف / البريد</th>
+                          <th className="py-2.5 px-2 text-start font-medium">الباقة</th>
+                          <th className="py-2.5 px-2 text-start font-medium">الانتهاء</th>
+                          <th className="py-2.5 px-2 text-end font-medium">إدارة الاشتراك</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-forest-900">
+                        {isCloudOwner
+                          ? cloudAccounts.map((acc) => {
+                              const days = getDaysRemaining(acc.activeExpiresAt, acc.activePlan);
+                              return (
+                                <tr key={acc.id}>
+                                  <td className="py-3 px-2 font-medium text-slate-900 dark:text-[#f5f1e6]">
+                                    {acc.storeName}
+                                    {acc.role === 'owner' && (
+                                      <span className="mr-2 text-[10px] text-gold-500">مالك</span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-2 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                    {acc.email}
+                                  </td>
+                                  <td className="py-3 px-2 text-xs">
+                                    {getPlanSpec(acc.activePlan)?.nameAr || '—'} ·{' '}
+                                    {acc.activeStatus === 'cancelled' ? 'ملغى' : 'نشط'}
+                                  </td>
+                                  <td className="py-3 px-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                                    {acc.activePlan === 'lifetime'
+                                      ? 'لا ينتهي'
+                                      : days !== null
+                                        ? `${days} يوم`
+                                        : '—'}
+                                  </td>
+                                  <td className="py-3 px-2 text-end whitespace-nowrap space-x-1 space-x-reverse">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleCloudActivate(acc.id, acc.storeName)}
+                                      className="rounded-md bg-forest-700 dark:bg-gold-500 px-2.5 py-1 text-xs font-semibold text-white dark:text-obsidian cursor-pointer"
+                                    >
+                                      تفعيل الباقة
+                                    </button>
+                                    {acc.activeSubscriptionId && acc.activeStatus === 'active' && (
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void handleCloudCancel(
+                                            acc.activeSubscriptionId!,
+                                            acc.storeName
+                                          )
+                                        }
+                                        className="rounded-md border border-red-300 dark:border-red-900 px-2.5 py-1 text-xs text-red-600 dark:text-red-400 cursor-pointer"
+                                      >
+                                        إلغاء
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          : filteredLocalAccounts.map((acc) => {
+                              const days = getDaysRemaining(acc.licenseExpiresAt, acc.licensePlan);
+                              return (
+                                <tr key={acc.id}>
+                                  <td className="py-3 px-2 font-medium text-slate-900 dark:text-[#f5f1e6]">
+                                    {acc.storeName}
+                                  </td>
+                                  <td className="py-3 px-2 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                    {acc.email || acc.username}
+                                  </td>
+                                  <td className="py-3 px-2 text-xs">
+                                    {getPlanSpec(acc.licensePlan)?.nameAr || '—'} ·{' '}
+                                    {acc.licenseStatus === 'cancelled' ? 'ملغى' : 'نشط'}
+                                  </td>
+                                  <td className="py-3 px-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                                    {acc.licensePlan === 'lifetime'
+                                      ? 'لا ينتهي'
+                                      : days !== null
+                                        ? `${days} يوم`
+                                        : '—'}
+                                  </td>
+                                  <td className="py-3 px-2 text-end whitespace-nowrap space-x-1 space-x-reverse">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleLocalActivateDirect(acc.id)}
+                                      className="rounded-md bg-forest-700 dark:bg-gold-500 px-2.5 py-1 text-xs font-semibold text-white dark:text-obsidian cursor-pointer"
+                                    >
+                                      تفعيل الباقة
+                                    </button>
+                                    {acc.licenseStatus !== 'cancelled' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleLocalCancelStore(acc.id)}
+                                        className="rounded-md border border-red-300 dark:border-red-900 px-2.5 py-1 text-xs text-red-600 dark:text-red-400 cursor-pointer"
+                                      >
+                                        إلغاء
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+
+              {/* Local License Keys */}
+              {tab === 'licenses' && !isCloudOwner && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pb-4 border-b border-slate-200 dark:border-forest-800 items-end">
+                    <div className="sm:col-span-4">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        الباقة
+                      </label>
+                      <select
+                        value={newPlan}
+                        onChange={(e) =>
+                          setNewPlan(e.target.value as Exclude<LicensePlanId, 'trial'>)
+                        }
+                        className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2 text-sm text-slate-900 dark:text-[#f5f1e6]"
                       >
                         {LICENSE_PLANS.map((p) => (
                           <option key={p.id} value={p.id}>
@@ -336,15 +744,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
                     <div className="sm:col-span-5">
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                        ربط مباشر بمتجر (اختياري)
+                        ربط بمتجر (اختياري)
                       </label>
                       <select
                         value={assignStoreId}
                         onChange={(e) => setAssignStoreId(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                        className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2 text-sm text-slate-900 dark:text-[#f5f1e6]"
                       >
-                        <option value="">توليد مفتاح حر (غير مرتبط)</option>
-                        {accounts.map((a) => (
+                        <option value="">مفتاح حر غير مرتبط</option>
+                        {localAccounts.map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.storeName} ({a.username})
                           </option>
@@ -355,7 +763,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       <button
                         type="button"
                         onClick={handleGenerateKey}
-                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 transition-colors cursor-pointer min-h-[38px]"
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-forest-700 dark:bg-gold-500 px-4 py-2 text-sm font-bold text-white dark:text-obsidian cursor-pointer"
                       >
                         <Plus className="h-4 w-4" />
                         <span>توليد مفتاح</span>
@@ -363,171 +771,171 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Licenses table */}
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
-                        <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                          <th className="py-2.5 px-2 text-start font-medium">مفتاح الترخيص</th>
+                        <tr className="border-b border-slate-200 dark:border-forest-800 text-xs text-slate-500 dark:text-slate-400">
+                          <th className="py-2.5 px-2 text-start font-medium">المفتاح</th>
                           <th className="py-2.5 px-2 text-start font-medium">الباقة</th>
-                          <th className="py-2.5 px-2 text-start font-medium">الحالة</th>
                           <th className="py-2.5 px-2 text-start font-medium">المتجر</th>
-                          <th className="py-2.5 px-2 text-start font-medium">الانتهاء</th>
+                          <th className="py-2.5 px-2 text-start font-medium">الحالة</th>
                           <th className="py-2.5 px-2 text-end font-medium">إجراءات</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {licenses.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} className="py-10 text-center text-slate-500">
-                              لا توجد مفاتيح تراخيص بعد.
-                            </td>
-                          </tr>
-                        ) : (
-                          licenses.map((lic) => {
-                            const spec = getPlanSpec(lic.plan);
-                            const waMsg = encodeURIComponent(
-                              `مرحباً، تم إصدار مفتاح ترخيص تطبيق ديناتي (${spec?.nameAr ?? lic.plan}):\n${lic.key}`
-                            );
-                            const statusLabel =
-                              lic.status === 'active'
-                                ? 'مفعّل'
-                                : lic.status === 'revoked'
-                                  ? 'ملغى'
-                                  : 'جاهز للتفعيل';
-                            const statusColor =
-                              lic.status === 'active'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : lic.status === 'revoked'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-slate-600 dark:text-slate-300';
-                            return (
-                              <tr key={lic.key} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                                <td className="py-3 px-2 font-mono text-xs text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                                  {lic.key}
-                                </td>
-                                <td className="py-3 px-2 whitespace-nowrap text-slate-700 dark:text-slate-300">
-                                  {spec?.nameAr ?? lic.plan} · ${lic.priceUsd}
-                                </td>
-                                <td className={`py-3 px-2 whitespace-nowrap font-medium text-xs ${statusColor}`}>
-                                  {statusLabel}
-                                </td>
-                                <td className="py-3 px-2 text-slate-600 dark:text-slate-300">
-                                  {lic.assignedStoreName || '—'}
-                                </td>
-                                <td className="py-3 px-2 font-mono text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
-                                  {lic.expiresAt
-                                    ? formatDateAr(lic.expiresAt.slice(0, 10))
-                                    : lic.plan === 'lifetime'
-                                      ? 'دائم'
-                                      : '—'}
-                                </td>
-                                <td className="py-3 px-2 text-end whitespace-nowrap">
-                                  <div className="inline-flex items-center gap-1">
+                      <tbody className="divide-y divide-slate-100 dark:divide-forest-900">
+                        {licenses.map((lic) => {
+                          const spec = getPlanSpec(lic.plan);
+                          const waMsg = encodeURIComponent(
+                            `تم إصدار مفتاح ترخيص ديناتي (${spec?.nameAr ?? lic.plan}):\n${lic.key}`
+                          );
+                          return (
+                            <tr key={lic.key}>
+                              <td className="py-2.5 px-2 font-mono text-xs text-slate-900 dark:text-[#f5f1e6]">
+                                {lic.key}
+                              </td>
+                              <td className="py-2.5 px-2 text-xs">
+                                {spec?.nameAr ?? lic.plan} · ${lic.priceUsd}
+                              </td>
+                              <td className="py-2.5 px-2 text-xs text-slate-500">
+                                {lic.assignedStoreName || '—'}
+                              </td>
+                              <td className="py-2.5 px-2 text-xs">
+                                {lic.status === 'active'
+                                  ? 'نشط'
+                                  : lic.status === 'revoked'
+                                    ? 'ملغى'
+                                    : 'جاهز'}
+                              </td>
+                              <td className="py-2.5 px-2 text-end whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopy(lic.key)}
+                                    className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
+                                  >
+                                    {copiedKey === lic.key ? (
+                                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                  <a
+                                    href={`https://wa.me/?text=${waMsg}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="p-1.5 rounded-md text-emerald-600 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-forest-900"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5" />
+                                  </a>
+                                  {lic.status !== 'revoked' && (
                                     <button
                                       type="button"
-                                      onClick={() => handleCopy(lic.key)}
-                                      className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                      title="نسخ المفتاح"
+                                      onClick={() => handleRevokeKey(lic.key)}
+                                      className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer"
                                     >
-                                      {copiedKey === lic.key ? (
-                                        <Check className="h-3.5 w-3.5 text-emerald-700" />
-                                      ) : (
-                                        <Copy className="h-3.5 w-3.5" />
-                                      )}
+                                      <Ban className="h-3.5 w-3.5" />
                                     </button>
-                                    <a
-                                      href={`https://wa.me/?text=${waMsg}`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="p-1.5 rounded-md text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50"
-                                      title="إرسال عبر واتساب"
-                                    >
-                                      <MessageCircle className="h-3.5 w-3.5" />
-                                    </a>
-                                    {lic.status !== 'revoked' && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleRevoke(lic.key)}
-                                        className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer"
-                                        title="إلغاء المفتاح"
-                                      >
-                                        <Ban className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
                 </>
               )}
 
-              {tab === 'stores' && (
+              {/* Subscription History */}
+              {tab === 'history' && (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                      <tr className="border-b border-slate-200 dark:border-forest-800 text-xs text-slate-500 dark:text-slate-400">
                         <th className="py-2.5 px-2 text-start font-medium">المتجر</th>
-                        <th className="py-2.5 px-2 text-start font-medium">اسم المستخدم</th>
-                        <th className="py-2.5 px-2 text-start font-medium">الهاتف</th>
                         <th className="py-2.5 px-2 text-start font-medium">الباقة</th>
-                        <th className="py-2.5 px-2 text-start font-medium">المفتاح المرتبط</th>
-                        <th className="py-2.5 px-2 text-end font-medium">المتبقي</th>
+                        <th className="py-2.5 px-2 text-start font-medium">السعر</th>
+                        <th className="py-2.5 px-2 text-start font-medium">الحالة</th>
+                        <th className="py-2.5 px-2 text-start font-medium">الانتهاء</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {accounts.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-10 text-center text-slate-500">
-                            لا توجد متاجر مسجلة بعد.
-                          </td>
-                        </tr>
-                      ) : (
-                        accounts.map((acc) => {
-                          const days = getDaysRemaining(acc.licenseExpiresAt);
-                          return (
-                            <tr key={acc.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                              <td className="py-3 px-2 font-medium text-slate-900 dark:text-slate-100">
-                                {acc.storeName}
+                    <tbody className="divide-y divide-slate-100 dark:divide-forest-900">
+                      {isCloudOwner
+                        ? cloudHistory.map((h) => (
+                            <tr key={h.id}>
+                              <td className="py-2.5 px-2 text-xs">{h.storeName || h.email}</td>
+                              <td className="py-2.5 px-2 text-xs">
+                                {getPlanSpec(h.plan)?.nameAr || h.plan}
                               </td>
-                              <td className="py-3 px-2 font-mono text-xs text-slate-600 dark:text-slate-300">
-                                {acc.username}
-                              </td>
-                              <td className="py-3 px-2 font-mono text-xs text-slate-600 dark:text-slate-300" dir="ltr">
-                                {acc.phone || '—'}
-                              </td>
-                              <td className="py-3 px-2 text-slate-700 dark:text-slate-300">
-                                {getPlanSpec(acc.licensePlan)?.nameAr ?? 'غير مفعّل'}
-                              </td>
-                              <td className="py-3 px-2 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                {acc.licenseKey || '—'}
-                              </td>
-                              <td className="py-3 px-2 text-end font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
-                                {acc.licensePlan === 'lifetime'
-                                  ? 'دائم'
-                                  : days !== null
-                                    ? `${days} يوم`
+                              <td className="py-2.5 px-2 font-mono text-xs">${h.priceUsd}</td>
+                              <td className="py-2.5 px-2 text-xs">{h.status}</td>
+                              <td className="py-2.5 px-2 font-mono text-xs tabular-nums">
+                                {h.plan === 'lifetime'
+                                  ? 'لا ينتهي'
+                                  : h.expiresAt
+                                    ? formatDateAr(h.expiresAt.slice(0, 10))
                                     : '—'}
                               </td>
                             </tr>
-                          );
-                        })
-                      )}
+                          ))
+                        : licenses.map((l) => (
+                            <tr key={l.key}>
+                              <td className="py-2.5 px-2 text-xs">{l.assignedStoreName || '—'}</td>
+                              <td className="py-2.5 px-2 text-xs">
+                                {getPlanSpec(l.plan)?.nameAr || l.plan}
+                              </td>
+                              <td className="py-2.5 px-2 font-mono text-xs">${l.priceUsd}</td>
+                              <td className="py-2.5 px-2 text-xs">{l.status}</td>
+                              <td className="py-2.5 px-2 font-mono text-xs tabular-nums">
+                                {l.plan === 'lifetime'
+                                  ? 'لا ينتهي'
+                                  : l.expiresAt
+                                    ? formatDateAr(l.expiresAt.slice(0, 10))
+                                    : '—'}
+                              </td>
+                            </tr>
+                          ))}
                     </tbody>
                   </table>
                 </div>
               )}
 
+              {/* Activity Logs */}
+              {tab === 'logs' && (
+                <div className="space-y-2">
+                  {displayedLogs.length === 0 ? (
+                    <p className="text-center py-8 text-sm text-slate-500">لا توجد أحداث مسجلة بعد.</p>
+                  ) : (
+                    displayedLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="rounded-lg border border-slate-200 dark:border-forest-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-semibold text-slate-900 dark:text-gold-300">
+                            {log.action}
+                          </span>
+                          <span className="mx-2 text-slate-400">·</span>
+                          <span className="text-slate-600 dark:text-slate-300">
+                            {log.targetStoreName || 'النظام'}
+                          </span>
+                        </div>
+                        <span className="font-mono text-slate-400 tabular-nums">
+                          {formatDateAr(log.createdAt.slice(0, 10))} {log.createdAt.slice(11, 16)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {/* Settings */}
               {tab === 'settings' && (
-                <form onSubmit={handleSaveSettings} className="max-w-xl space-y-4">
+                <form onSubmit={(e) => void handleSaveSettings(e)} className="max-w-lg space-y-4">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      رقم واتساب الدعم (`supportPhone` — دولي بدون +)
+                      رقم واتساب الإدارة والتفعيل اليدوي (صيغة دولية بدون +)
                     </label>
                     <input
                       type="text"
@@ -535,64 +943,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       value={settings.supportPhone}
                       onChange={(e) => setSettings({...settings, supportPhone: e.target.value})}
                       placeholder="963944123456"
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 text-start"
+                      className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] text-start"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      رابط تحميل Android APK المباشر
-                    </label>
-                    <input
-                      type="url"
-                      dir="ltr"
-                      value={settings.androidApkUrl}
-                      onChange={(e) => setSettings({...settings, androidApkUrl: e.target.value})}
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 text-start"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      رابط تحميل Windows EXE المباشر
-                    </label>
-                    <input
-                      type="url"
-                      dir="ltr"
-                      value={settings.windowsExeUrl}
-                      onChange={(e) => setSettings({...settings, windowsExeUrl: e.target.value})}
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 text-start"
-                    />
-                  </div>
-                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        اسم مستخدم لوحة الإدارة
-                      </label>
-                      <input
-                        type="text"
-                        dir="ltr"
-                        value={settings.adminUsername}
-                        onChange={(e) => setSettings({...settings, adminUsername: e.target.value})}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 text-start"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        كلمة مرور لوحة الإدارة
-                      </label>
-                      <input
-                        type="text"
-                        dir="ltr"
-                        value={settings.adminPassword}
-                        onChange={(e) => setSettings({...settings, adminPassword: e.target.value})}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 text-start"
-                      />
-                    </div>
                   </div>
                   <button
                     type="submit"
-                    className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors cursor-pointer"
+                    disabled={busy}
+                    className="rounded-lg bg-forest-700 dark:bg-gold-500 px-5 py-2.5 text-sm font-bold text-white dark:text-obsidian cursor-pointer"
                   >
-                    حفظ الإعدادات
+                    حفظ رقم التواصل
                   </button>
                 </form>
               )}

@@ -45,6 +45,12 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
   const [customerId, setCustomerId] = useState(initialCustomerId || 'all');
   const [period, setPeriod] = useState<StatementPeriod>('monthly');
   const [anchorDate, setAnchorDate] = useState(nowDateTimeInputs().date);
+  const [fromDate, setFromDate] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [toDate, setToDate] = useState(nowDateTimeInputs().date);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -66,10 +72,10 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
       customerId === 'all'
         ? transactions
         : transactions.filter((t) => t.customerId === customerId);
-    return filterTransactionsByPeriod(byCust, period, anchorDate).sort((a, b) =>
+    return filterTransactionsByPeriod(byCust, period, anchorDate, fromDate, toDate).sort((a, b) =>
       `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
     );
-  }, [transactions, customerId, period, anchorDate]);
+  }, [transactions, customerId, period, anchorDate, fromDate, toDate]);
 
   const byCurrency = useMemo(() => computeBalanceByCurrency(filtered), [filtered]);
   const baseTotals = useMemo(() => computeBaseTotals(filtered), [filtered]);
@@ -105,7 +111,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
   return (
     <div className="space-y-6 dinati-enter">
       {/* Controls */}
-      <div className="no-print rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+      <div className="no-print rounded-xl border border-slate-200 dark:border-forest-800 bg-white dark:bg-charcoal p-4 sm:p-5 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
@@ -114,7 +120,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
             <select
               value={customerId}
               onChange={(e) => setCustomerId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+              className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2 text-sm text-slate-900 dark:text-[#f5f1e6]"
             >
               <option value="all">جميع العملاء (كشف المتجر العام)</option>
               {customers.map((c) => (
@@ -129,12 +135,13 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
               نوع الكشف
             </label>
-            <div className="grid grid-cols-4 gap-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 text-xs">
+            <div className="grid grid-cols-5 gap-0.5 rounded-lg bg-slate-100 dark:bg-obsidian p-1 text-xs">
               {(
                 [
                   {id: 'daily', label: 'يومي'},
                   {id: 'monthly', label: 'شهري'},
                   {id: 'yearly', label: 'سنوي'},
+                  {id: 'custom', label: 'فترة'},
                   {id: 'all', label: 'الكل'},
                 ] as {id: StatementPeriod; label: string}[]
               ).map((p) => (
@@ -144,7 +151,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
                   onClick={() => setPeriod(p.id)}
                   className={`rounded-md py-1.5 font-medium transition-colors cursor-pointer ${
                     period === p.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      ? 'bg-white dark:bg-forest-800 text-slate-900 dark:text-gold-300 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
@@ -155,22 +162,51 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              {period === 'daily'
-                ? 'اليوم'
-                : period === 'monthly'
-                  ? 'الشهر'
-                  : period === 'yearly'
-                    ? 'السنة'
-                    : 'التاريخ المرجعي'}
-            </label>
-            <input
-              type="date"
-              disabled={period === 'all'}
-              value={anchorDate}
-              onChange={(e) => setAnchorDate(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 disabled:opacity-50"
-            />
+            {period === 'custom' ? (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    من تاريخ
+                  </label>
+                  <input
+                    type="date"
+                    value={fromDate}
+                    onChange={(e) => setFromDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-2 py-2 text-xs font-mono tabular-nums text-slate-900 dark:text-[#f5f1e6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    إلى تاريخ
+                  </label>
+                  <input
+                    type="date"
+                    value={toDate}
+                    onChange={(e) => setToDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-2 py-2 text-xs font-mono tabular-nums text-slate-900 dark:text-[#f5f1e6]"
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  {period === 'daily'
+                    ? 'اليوم'
+                    : period === 'monthly'
+                      ? 'الشهر'
+                      : period === 'yearly'
+                        ? 'السنة'
+                        : 'التاريخ المرجعي'}
+                </label>
+                <input
+                  type="date"
+                  disabled={period === 'all'}
+                  value={anchorDate}
+                  onChange={(e) => setAnchorDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-[#f5f1e6] disabled:opacity-50"
+                />
+              </>
+            )}
           </div>
         </div>
 
@@ -225,7 +261,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
               {account.storeName}
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              {buildStatementPeriodLabel(period, anchorDate)}
+              {buildStatementPeriodLabel(period, anchorDate, fromDate, toDate)}
               {selectedCustomer ? ` · العميل: ${selectedCustomer.name}` : ''}
             </p>
             {selectedCustomer?.phone && (

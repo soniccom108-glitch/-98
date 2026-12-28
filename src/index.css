@@ -5,6 +5,18 @@
   --font-display: "Cairo", "IBM Plex Sans Arabic", sans-serif;
   --font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Dinati 2.0 Heritage Brand Palette: Obsidian, Charcoal, Forest Green & Heritage Gold */
+  --color-obsidian: #0b0e0d;
+  --color-charcoal: #121715;
+  --color-forest-950: #0c1f18;
+  --color-forest-900: #112b21;
+  --color-forest-800: #163a2c;
+  --color-forest-700: #1d513c;
+  --color-gold-600: #a8832e;
+  --color-gold-500: #c9a24b;
+  --color-gold-400: #dfbe6d;
+  --color-gold-300: #ecd598;
 }
 
 @layer base {
@@ -23,7 +35,7 @@
   }
 
   button, a, select, input, textarea {
-    outline-color: #047857;
+    outline-color: #c9a24b;
   }
 }
 
@@ -79,5 +91,7 @@
     margin: 0 !important;
     max-width: 100% !important;
     width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
   }
 }

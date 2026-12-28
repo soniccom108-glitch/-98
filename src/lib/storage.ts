@@ -1,4 +1,5 @@
 import {
+  AdminActivityEntry,
   AdminSettings,
   BackupPayload,
   Currency,
@@ -10,18 +11,22 @@ import {
   StoreLedgerData,
   Transaction,
 } from '../types/dinati';
+import {hashSecret, verifySecret} from './crypto';
+import {idbSaveLedger} from './offlineDb';
 
-export const APP_VERSION = 'v1.2';
+export const APP_VERSION = 'v2.0';
 
 const KEYS = {
   ACCOUNTS: 'dinati_accounts_v1',
   ACTIVE_STORE_ID: 'dinati_active_store_id_v1',
   LICENSES: 'dinati_licenses_v1',
-  ADMIN: 'dinati_admin_settings_v1',
-  THEME: 'dinati_theme_v1',
+  ADMIN: 'dinati_admin_settings_v2',
+  ADMIN_LOGS: 'dinati_admin_logs_v2',
+  THEME: 'dinati_theme_v2',
   storeData: (storeId: string) => `dinati_store_data_v1_${storeId}`,
 };
 
+/** Exact Dinati 2.0 subscription plans — manual verification outside the app only. */
 export const LICENSE_PLANS: LicensePlanSpec[] = [
   {
     id: 'weekly',
@@ -35,24 +40,24 @@ export const LICENSE_PLANS: LicensePlanSpec[] = [
     id: 'monthly',
     nameAr: 'شهري',
     subtitleAr: 'للمتاجر الصغيرة والمتوسطة',
-    priceUsd: 25,
+    priceUsd: 35,
     durationDays: 30,
     durationLabelAr: '30 يوماً',
     recommended: true,
   },
   {
-    id: 'yearly',
+    id: 'annual',
     nameAr: 'سنوي',
-    subtitleAr: 'توفير 60% للاستخدام المستمر',
-    priceUsd: 120,
+    subtitleAr: 'خيار التوفير للاستخدام المستمر',
+    priceUsd: 220,
     durationDays: 365,
     durationLabelAr: '365 يوماً',
   },
   {
     id: 'lifetime',
     nameAr: 'دائم',
-    subtitleAr: 'دفعة واحدة مدى الحياة',
-    priceUsd: 400,
+    subtitleAr: 'دفعة واحدة — لا ينتهي أبداً',
+    priceUsd: 399,
     durationDays: null,
     durationLabelAr: 'مدى الحياة',
   },
@@ -78,8 +83,6 @@ export const DEFAULT_CURRENCIES: Currency[] = [
 ];
 
 export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
-  adminUsername: 'abood2004',
-  adminPassword: 'abppd20042004',
   supportPhone: '',
   androidApkUrl: '',
   windowsExeUrl: '',
@@ -95,25 +98,54 @@ function safeParse<T>(raw: string | null, fallback: T): T {
   }
 }
 
+export function normalizePlanId(plan: string | null | undefined): LicensePlanId | null {
+  if (!plan) return null;
+  if (plan === 'yearly') return 'annual';
+  if (
+    plan === 'trial' ||
+    plan === 'weekly' ||
+    plan === 'monthly' ||
+    plan === 'annual' ||
+    plan === 'lifetime'
+  ) {
+    return plan;
+  }
+  return null;
+}
+
 export function generateId(prefix = 'id'): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function generateLicenseKey(plan: LicensePlanId): string {
   const tag =
-    plan === 'weekly' ? 'WK' : plan === 'monthly' ? 'MO' : plan === 'yearly' ? 'YR' : 'LF';
-  const part = () =>
-    Math.random()
-      .toString(36)
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
-      .padEnd(4, 'X')
-      .slice(0, 4);
+    plan === 'trial'
+      ? 'TR'
+      : plan === 'weekly'
+        ? 'WK'
+        : plan === 'monthly'
+          ? 'MO'
+          : plan === 'annual'
+            ? 'YR'
+            : 'LF';
+  const part = () => {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+  };
   return `DNT-${tag}-${part()}-${part()}-${part()}`;
 }
 
 export function getAccounts(): StoreAccount[] {
-  return safeParse<StoreAccount[]>(localStorage.getItem(KEYS.ACCOUNTS), []);
+  const list = safeParse<StoreAccount[]>(localStorage.getItem(KEYS.ACCOUNTS), []);
+  return list.map((acc) => ({
+    ...acc,
+    licensePlan: normalizePlanId(acc.licensePlan),
+  }));
 }
 
 export function saveAccounts(accounts: StoreAccount[]): void {
@@ -152,10 +184,12 @@ export function getStoreData(storeId: string): StoreLedgerData {
 
 export function saveStoreData(storeId: string, data: StoreLedgerData): void {
   localStorage.setItem(KEYS.storeData(storeId), JSON.stringify(data));
+  void idbSaveLedger(storeId, data);
 }
 
 export function getLicenses(): LicenseRecord[] {
-  return safeParse<LicenseRecord[]>(localStorage.getItem(KEYS.LICENSES), []);
+  const list = safeParse<LicenseRecord[]>(localStorage.getItem(KEYS.LICENSES), []);
+  return list.map((l) => ({...l, plan: normalizePlanId(l.plan) || 'weekly'}));
 }
 
 export function saveLicenses(licenses: LicenseRecord[]): void {
@@ -174,29 +208,51 @@ export function saveAdminSettings(settings: AdminSettings): void {
   localStorage.setItem(KEYS.ADMIN, JSON.stringify(settings));
 }
 
+export function getLocalAdminLogs(): AdminActivityEntry[] {
+  return safeParse<AdminActivityEntry[]>(localStorage.getItem(KEYS.ADMIN_LOGS), []);
+}
+
+export function appendLocalAdminLog(entry: Omit<AdminActivityEntry, 'id' | 'createdAt'>): void {
+  const logs = getLocalAdminLogs();
+  const next: AdminActivityEntry = {
+    id: generateId('log'),
+    createdAt: new Date().toISOString(),
+    ...entry,
+  };
+  localStorage.setItem(KEYS.ADMIN_LOGS, JSON.stringify([next, ...logs].slice(0, 200)));
+}
+
+/** Dark obsidian theme is the Dinati 2.0 default. */
 export function getThemePreference(): 'light' | 'dark' {
   const val = localStorage.getItem(KEYS.THEME);
-  return val === 'dark' ? 'dark' : 'light';
+  return val === 'light' ? 'light' : 'dark';
 }
 
 export function saveThemePreference(theme: 'light' | 'dark'): void {
   localStorage.setItem(KEYS.THEME, theme);
 }
 
-export function createStoreAccount(params: {
+export async function createStoreAccount(params: {
   storeName: string;
   ownerName: string;
   phone: string;
   username: string;
+  email?: string;
   password: string;
   seedSampleData?: boolean;
-}): {account: StoreAccount; error?: string} {
+}): Promise<{account: StoreAccount; error?: string}> {
   const accounts = getAccounts();
   const cleanUsername = params.username.trim().toLowerCase();
   if (!params.storeName.trim() || !cleanUsername || !params.password.trim()) {
     return {
       account: {} as StoreAccount,
       error: 'يرجى تعبئة اسم المتجر واسم المستخدم وكلمة المرور.',
+    };
+  }
+  if (params.password.length < 6) {
+    return {
+      account: {} as StoreAccount,
+      error: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.',
     };
   }
   if (accounts.some((a) => a.username.toLowerCase() === cleanUsername)) {
@@ -206,28 +262,35 @@ export function createStoreAccount(params: {
     };
   }
 
+  const nowIso = new Date().toISOString();
   const trialExpires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-  const trialKey = generateLicenseKey('weekly');
+  const trialKey = generateLicenseKey('trial');
+  const passwordHash = await hashSecret(params.password);
+
   const account: StoreAccount = {
     id: generateId('store'),
     storeName: params.storeName.trim(),
     ownerName: params.ownerName.trim() || params.storeName.trim(),
     phone: params.phone.trim(),
     username: params.username.trim(),
-    password: params.password,
-    createdAt: new Date().toISOString(),
+    email: params.email?.trim() || undefined,
+    passwordHash,
+    role: 'merchant',
+    authMode: 'local',
+    createdAt: nowIso,
+    updatedAt: nowIso,
     licenseKey: trialKey,
-    licensePlan: 'weekly',
+    licensePlan: 'trial',
+    licenseStatus: 'active',
     licenseExpiresAt: trialExpires,
   };
 
   saveAccounts([account, ...accounts]);
 
-  // Automatically register store account in the license registry
   const licenses = getLicenses();
   const record: LicenseRecord = {
     key: trialKey,
-    plan: 'weekly',
+    plan: 'trial',
     priceUsd: 0,
     durationDays: 7,
     status: 'active',
@@ -244,12 +307,49 @@ export function createStoreAccount(params: {
     : {
         customers: [],
         transactions: [],
-        currencies: DEFAULT_CURRENCIES.map((c) => ({...c, updatedAt: new Date().toISOString()})),
+        currencies: DEFAULT_CURRENCIES.map((c) => ({...c, updatedAt: nowIso})),
       };
   saveStoreData(account.id, initialData);
   setActiveStoreId(account.id);
 
   return {account};
+}
+
+export async function authenticateLocalStore(
+  username: string,
+  password: string
+): Promise<{account?: StoreAccount; error?: string}> {
+  const accounts = getAccounts();
+  const cleanUser = username.trim().toLowerCase();
+  const idx = accounts.findIndex((a) => a.username.trim().toLowerCase() === cleanUser);
+  if (idx === -1) {
+    return {error: 'اسم المستخدم أو كلمة المرور غير صحيحة.'};
+  }
+  const acc = accounts[idx];
+
+  let ok = false;
+  if (acc.passwordHash) {
+    ok = await verifySecret(password, acc.passwordHash);
+  } else if (acc.password && acc.password === password) {
+    // Seamless migration of legacy plaintext local accounts to salted SHA-256 hash
+    ok = true;
+    const upgraded: StoreAccount = {
+      ...acc,
+      passwordHash: await hashSecret(password),
+      password: undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    accounts[idx] = upgraded;
+    saveAccounts(accounts);
+    setActiveStoreId(upgraded.id);
+    return {account: upgraded};
+  }
+
+  if (!ok) {
+    return {error: 'اسم المستخدم أو كلمة المرور غير صحيحة.'};
+  }
+  setActiveStoreId(acc.id);
+  return {account: acc};
 }
 
 function buildSampleLedgerData(): StoreLedgerData {
@@ -258,6 +358,7 @@ function buildSampleLedgerData(): StoreLedgerData {
     const d = new Date(now.getTime() - daysAgo * 86400000);
     return d.toISOString().slice(0, 10);
   };
+  const iso = now.toISOString();
   const c1: Customer = {
     id: generateId('cust'),
     name: 'أبو محمود الحلبي',
@@ -265,6 +366,7 @@ function buildSampleLedgerData(): StoreLedgerData {
     address: 'حي السبيل — شارع السوق',
     notes: 'عميل دائم — سداد أسبوعي',
     createdAt: new Date(now.getTime() - 20 * 86400000).toISOString(),
+    updatedAt: iso,
   };
   const c2: Customer = {
     id: generateId('cust'),
@@ -273,6 +375,7 @@ function buildSampleLedgerData(): StoreLedgerData {
     address: 'شارع النيل',
     notes: 'جملة مواد غذائية',
     createdAt: new Date(now.getTime() - 12 * 86400000).toISOString(),
+    updatedAt: iso,
   };
   const c3: Customer = {
     id: generateId('cust'),
@@ -281,6 +384,7 @@ function buildSampleLedgerData(): StoreLedgerData {
     address: 'الحمدانية — الحي الثالث',
     notes: '',
     createdAt: new Date(now.getTime() - 6 * 86400000).toISOString(),
+    updatedAt: iso,
   };
 
   const txs: Transaction[] = [
@@ -301,6 +405,7 @@ function buildSampleLedgerData(): StoreLedgerData {
       date: fmtDate(4),
       time: '10:35',
       createdAt: new Date(now.getTime() - 4 * 86400000).toISOString(),
+      updatedAt: iso,
     },
     {
       id: generateId('tx'),
@@ -316,6 +421,7 @@ function buildSampleLedgerData(): StoreLedgerData {
       date: fmtDate(1),
       time: '17:20',
       createdAt: new Date(now.getTime() - 1 * 86400000).toISOString(),
+      updatedAt: iso,
     },
     {
       id: generateId('tx'),
@@ -334,6 +440,7 @@ function buildSampleLedgerData(): StoreLedgerData {
       date: fmtDate(2),
       time: '14:15',
       createdAt: new Date(now.getTime() - 2 * 86400000).toISOString(),
+      updatedAt: iso,
     },
     {
       id: generateId('tx'),
@@ -350,14 +457,15 @@ function buildSampleLedgerData(): StoreLedgerData {
       baseAmount: 220000,
       date: fmtDate(0),
       time: '09:40',
-      createdAt: now.toISOString(),
+      createdAt: iso,
+      updatedAt: iso,
     },
   ];
 
   return {
     customers: [c1, c2, c3],
     transactions: txs,
-    currencies: DEFAULT_CURRENCIES.map((c) => ({...c, updatedAt: now.toISOString()})),
+    currencies: DEFAULT_CURRENCIES.map((c) => ({...c, updatedAt: iso})),
   };
 }
 
@@ -371,6 +479,7 @@ export function buildBackupPayload(account: StoreAccount, data: StoreLedgerData)
       ownerName: account.ownerName,
       phone: account.phone,
       username: account.username,
+      email: account.email,
     },
     data,
   };
@@ -394,21 +503,53 @@ export function validateBackupPayload(raw: unknown): {valid: boolean; data?: Sto
   return {valid: true, data: {customers, transactions, currencies}};
 }
 
-export function isLicenseActive(account: StoreAccount): boolean {
-  if (!account.licenseKey) return false;
-  if (!account.licenseExpiresAt) return account.licensePlan === 'lifetime';
+export function isLicenseActive(
+  account: Pick<StoreAccount, 'licensePlan' | 'licenseExpiresAt' | 'licenseStatus'>
+): boolean {
+  if (account.licenseStatus === 'cancelled' || account.licenseStatus === 'expired') {
+    return false;
+  }
+  if (account.licensePlan === 'lifetime') {
+    return true;
+  }
+  if (!account.licenseExpiresAt) return false;
   return new Date(account.licenseExpiresAt).getTime() > Date.now();
 }
 
-export function getDaysRemaining(expiresAt: string | null): number | null {
+export function getDaysRemaining(
+  expiresAt: string | null,
+  plan?: LicensePlanId | null
+): number | null {
+  if (plan === 'lifetime') return null;
   if (!expiresAt) return null;
   const diff = new Date(expiresAt).getTime() - Date.now();
   return Math.max(0, Math.ceil(diff / 86400000));
 }
 
-export function getPlanSpec(planId: LicensePlanId | null): LicensePlanSpec | undefined {
-  if (!planId) return undefined;
-  return LICENSE_PLANS.find((p) => p.id === planId);
+export function getPlanSpec(planId: LicensePlanId | string | null): LicensePlanSpec | undefined {
+  const norm = normalizePlanId(planId);
+  if (!norm) return undefined;
+  if (norm === 'trial') {
+    return {
+      id: 'trial',
+      nameAr: 'تجريبي',
+      subtitleAr: 'فترة تجربة تلقائية',
+      priceUsd: 0,
+      durationDays: 7,
+      durationLabelAr: '7 أيام',
+    };
+  }
+  return LICENSE_PLANS.find((p) => p.id === norm);
+}
+
+export function calculateSubscriptionExpiry(
+  planId: LicensePlanId,
+  fromDate: Date = new Date()
+): string | null {
+  if (planId === 'lifetime') return null;
+  const spec = getPlanSpec(planId);
+  const days = spec?.durationDays ?? 7;
+  return new Date(fromDate.getTime() + days * 86400000).toISOString();
 }
 
 export function activateLicenseForStore(
@@ -438,10 +579,7 @@ export function activateLicenseForStore(
   }
 
   const now = new Date();
-  const expiresAt =
-    rec.durationDays === null
-      ? null
-      : new Date(now.getTime() + rec.durationDays * 86400000).toISOString();
+  const expiresAt = calculateSubscriptionExpiry(rec.plan, now);
 
   const updatedRec: LicenseRecord = {
     ...rec,
@@ -458,10 +596,19 @@ export function activateLicenseForStore(
     ...accounts[accIdx],
     licenseKey: updatedRec.key,
     licensePlan: updatedRec.plan,
+    licenseStatus: 'active',
     licenseExpiresAt: updatedRec.expiresAt,
+    updatedAt: now.toISOString(),
   };
   accounts[accIdx] = updatedAcc;
   saveAccounts(accounts);
+
+  appendLocalAdminLog({
+    actorEmail: 'owner_local',
+    targetStoreName: updatedAcc.storeName,
+    action: 'license_key_activated',
+    details: {key: updatedRec.key, plan: updatedRec.plan},
+  });
 
   const planName = getPlanSpec(updatedRec.plan)?.nameAr ?? updatedRec.plan;
   return {

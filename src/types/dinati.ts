@@ -1,8 +1,14 @@
 export type TransactionType = 'debt' | 'payment';
 
-export type LicensePlanId = 'weekly' | 'monthly' | 'yearly' | 'lifetime';
+export type LicensePlanId = 'trial' | 'weekly' | 'monthly' | 'annual' | 'lifetime';
 
-export type StatementPeriod = 'daily' | 'monthly' | 'yearly' | 'all';
+export type StatementPeriod = 'daily' | 'monthly' | 'yearly' | 'custom' | 'all';
+
+export type UserRole = 'merchant' | 'owner';
+
+export type AuthMode = 'local' | 'supabase';
+
+export type SyncState = 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'local_only';
 
 export type AppView =
   | 'dashboard'
@@ -10,9 +16,11 @@ export type AppView =
   | 'ledger'
   | 'statements'
   | 'currencies'
-  | 'backup';
+  | 'backup'
+  | 'admin';
 
 export interface Currency {
+  id?: string;
   code: string;
   name: string;
   symbol: string;
@@ -20,6 +28,7 @@ export interface Currency {
   rateToBase: number;
   isDefault?: boolean;
   updatedAt: string;
+  deletedAt?: string | null;
 }
 
 export interface TransactionItem {
@@ -47,6 +56,8 @@ export interface Transaction {
   /** HH:mm */
   time: string;
   createdAt: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
 }
 
 export interface Customer {
@@ -56,6 +67,8 @@ export interface Customer {
   address: string;
   notes: string;
   createdAt: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
 }
 
 export interface StoreLedgerData {
@@ -70,10 +83,17 @@ export interface StoreAccount {
   ownerName: string;
   phone: string;
   username: string;
-  password: string;
+  email?: string;
+  passwordHash?: string;
+  /** Legacy field retained solely to migrate pre-2.0 localStorage records. */
+  password?: string;
+  role?: UserRole;
+  authMode?: AuthMode;
   createdAt: string;
+  updatedAt?: string;
   licenseKey: string | null;
   licensePlan: LicensePlanId | null;
+  licenseStatus?: 'active' | 'expired' | 'cancelled';
   licenseExpiresAt: string | null;
 }
 
@@ -90,9 +110,46 @@ export interface LicenseRecord {
   expiresAt: string | null;
 }
 
+export interface AdminActivityEntry {
+  id: string;
+  actorEmail: string;
+  targetStoreName: string;
+  action: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AdminAccountRow {
+  id: string;
+  email: string;
+  storeName: string;
+  ownerName: string;
+  phone: string;
+  role: UserRole;
+  createdAt: string;
+  activeSubscriptionId: string | null;
+  activePlan: LicensePlanId | null;
+  activePriceUsd: number | null;
+  activeStatus: 'active' | 'expired' | 'cancelled' | null;
+  activeExpiresAt: string | null;
+}
+
+export interface AdminSubscriptionHistoryRow {
+  id: string;
+  userId: string;
+  storeName: string;
+  email: string;
+  plan: LicensePlanId;
+  priceUsd: number;
+  status: 'active' | 'expired' | 'cancelled';
+  startsAt: string;
+  expiresAt: string | null;
+  notes: string;
+  createdAt: string;
+}
+
 export interface AdminSettings {
-  adminUsername: string;
-  adminPassword: string;
+  ownerPassHash?: string;
   supportPhone: string;
   androidApkUrl: string;
   windowsExeUrl: string;
@@ -109,6 +166,32 @@ export interface LicensePlanSpec {
   recommended?: boolean;
 }
 
+export interface SyncStatusInfo {
+  state: SyncState;
+  pendingCount: number;
+  lastSyncedAt: string | null;
+  errorMessage: string | null;
+}
+
+export interface SyncQueueItem {
+  key: string;
+  storeId: string;
+  entity: 'customer' | 'transaction' | 'currency' | 'profile';
+  entityId: string;
+  operation: 'upsert' | 'delete';
+  payload: unknown;
+  queuedAt: string;
+}
+
+export interface CloudBackupSummary {
+  id: string;
+  label: string;
+  appVersion: string;
+  customerCount: number;
+  transactionCount: number;
+  createdAt: string;
+}
+
 export interface BackupPayload {
   app: 'dinati';
   version: string;
@@ -118,6 +201,7 @@ export interface BackupPayload {
     ownerName: string;
     phone: string;
     username: string;
+    email?: string;
   };
   data: StoreLedgerData;
 }

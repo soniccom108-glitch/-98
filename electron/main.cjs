@@ -41,10 +41,10 @@ function createMainWindow() {
     height: 820,
     minWidth: 960,
     minHeight: 640,
-    title: 'ديناتي — Dinati',
+    title: 'ديناتي 2.0 — Dinati',
     icon: path.join(DIST_DIR, 'pwa-512x512.png'),
     autoHideMenuBar: true,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#0b0e0d',
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -72,8 +72,8 @@ app.whenReady().then(() => {
       relPath = '/index.html';
     }
 
-    const safeTarget = path.normalize(path.join(DIST_DIR, relPath));
-    if (!safeTarget.startsWith(DIST_DIR)) {
+    const safeTarget = path.resolve(DIST_DIR, '.' + relPath);
+    if (safeTarget !== DIST_DIR && !safeTarget.startsWith(DIST_DIR + path.sep)) {
       return new Response('Forbidden', { status: 403 });
     }
 

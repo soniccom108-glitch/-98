@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   ArrowRightLeft,
+  Cloud,
+  CloudOff,
   Coins,
   DatabaseBackup,
   FileText,
@@ -9,6 +11,8 @@ import {
   Moon,
   Plus,
   ReceiptText,
+  RefreshCw,
+  Shield,
   Sun,
   Users,
 } from 'lucide-react';
@@ -31,16 +35,25 @@ import {
   getPlanSpec,
   getStoreData,
   getThemePreference,
+  isLicenseActive,
   saveStoreData,
   saveThemePreference,
   setActiveStoreId,
 } from './lib/storage';
+import {getSupabaseClient, isSupabaseConfigured} from './lib/supabase';
+import {
+  getLastSyncedAt,
+  getPendingSyncCount,
+  pushAndPullSupabase,
+  queueEntityChange,
+} from './lib/sync';
 import {
   AppView,
   Currency,
   Customer,
   StoreAccount,
   StoreLedgerData,
+  SyncStatusInfo,
   Transaction,
   TransactionType,
 } from './types/dinati';
@@ -51,7 +64,7 @@ const NAV_ITEMS: {id: AppView; label: string; icon: React.ComponentType<{classNa
   {id: 'ledger', label: 'سجل الحركات', icon: ReceiptText},
   {id: 'statements', label: 'كشوف الحساب', icon: FileText},
   {id: 'currencies', label: 'العملات', icon: Coins},
-  {id: 'backup', label: 'النسخ والترخيص', icon: DatabaseBackup},
+  {id: 'backup', label: 'النسخ والاشتراك', icon: DatabaseBackup},
 ];
 
 const VIEW_TITLES: Record<AppView, string> = {
@@ -60,7 +73,8 @@ const VIEW_TITLES: Record<AppView, string> = {
   ledger: 'سجل الديون والدفعات',
   statements: 'كشوف الحساب',
   currencies: 'العملات وأسعار الصرف',
-  backup: 'النسخ الاحتياطي والترخيص',
+  backup: 'النسخ الاحتياطي والاشتراك',
+  admin: 'مركز إدارة المالك',
 };
 
 export default function App() {
@@ -72,22 +86,25 @@ export default function App() {
   });
   const [ledgerData, setLedgerData] = useState<StoreLedgerData>(() => {
     const id = getActiveStoreId();
-    if (!id) {
-      return {customers: [], transactions: [], currencies: []};
-    }
+    if (!id) return {customers: [], transactions: [], currencies: []};
     return getStoreData(id);
   });
 
   const [view, setView] = useState<AppView>('dashboard');
   const [adminOpen, setAdminOpen] = useState(false);
 
+  const [syncInfo, setSyncInfo] = useState<SyncStatusInfo>({
+    state: isSupabaseConfigured ? 'idle' : 'local_only',
+    pendingCount: 0,
+    lastSyncedAt: null,
+    errorMessage: null,
+  });
+
   // Transaction modal state
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [txDefaultCustomerId, setTxDefaultCustomerId] = useState<string | undefined>(undefined);
   const [txDefaultType, setTxDefaultType] = useState<TransactionType>('debt');
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
-
-  // Statement target customer shortcut
   const [statementCustomerId, setStatementCustomerId] = useState<string>('all');
 
   // Sync Tailwind dark class on <html>
@@ -101,7 +118,67 @@ export default function App() {
     saveThemePreference(theme);
   }, [theme]);
 
-  // Secret keyboard shortcut Ctrl+Alt+A for Admin Panel
+  // Restore persistent Supabase session if configured
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const hydrateSession = async (userId: string, email: string | undefined, createdAt: string) => {
+      const [profileRes, subRes] = await Promise.all([
+        client.from('profiles').select('*').eq('id', userId).maybeSingle(),
+        client
+          .from('subscriptions')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', {ascending: false})
+          .limit(1)
+          .maybeSingle(),
+      ]);
+      const prof = profileRes.data;
+      const sub = subRes.data;
+      const account: StoreAccount = {
+        id: userId,
+        storeName: (prof?.store_name as string) || 'متجر ديناتي',
+        ownerName: (prof?.owner_name as string) || '',
+        phone: (prof?.phone as string) || '',
+        username: (email || '').split('@')[0] || 'store',
+        email,
+        role: prof?.role === 'owner' ? 'owner' : 'merchant',
+        authMode: 'supabase',
+        createdAt,
+        licenseKey: null,
+        licensePlan: (sub?.plan as StoreAccount['licensePlan']) || 'trial',
+        licenseStatus: (sub?.status as StoreAccount['licenseStatus']) || 'active',
+        licenseExpiresAt: (sub?.expires_at as string | null) ?? null,
+      };
+      setActiveStoreId(userId);
+      setActiveAccount(account);
+      setLedgerData(getStoreData(userId));
+    };
+
+    void client.auth.getSession().then(({data}) => {
+      if (data.session?.user) {
+        void hydrateSession(
+          data.session.user.id,
+          data.session.user.email,
+          data.session.user.created_at
+        );
+      }
+    });
+
+    const {data: sub} = client.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        setActiveStoreId(null);
+        setActiveAccount(null);
+      } else if (event === 'SIGNED_IN' && session?.user) {
+        void hydrateSession(session.user.id, session.user.email, session.user.created_at);
+      }
+    });
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  // Secret keyboard shortcut Ctrl+Alt+A for Owner Admin Center
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'a') {
@@ -113,13 +190,77 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const triggerSync = useCallback(
+    async (accountOverride?: StoreAccount, dataOverride?: StoreLedgerData) => {
+      const acc = accountOverride ?? activeAccount;
+      const currentData = dataOverride ?? ledgerData;
+      if (!acc) return;
+      if (!isSupabaseConfigured || acc.authMode !== 'supabase') {
+        setSyncInfo({
+          state: 'local_only',
+          pendingCount: 0,
+          lastSyncedAt: null,
+          errorMessage: null,
+        });
+        return;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSyncInfo({
+          state: 'offline',
+          pendingCount: await getPendingSyncCount(acc.id),
+          lastSyncedAt: await getLastSyncedAt(acc.id),
+          errorMessage: null,
+        });
+        return;
+      }
+      setSyncInfo((prev) => ({...prev, state: 'syncing', errorMessage: null}));
+      const res = await pushAndPullSupabase(acc, currentData);
+      if (res.ok) {
+        saveStoreData(acc.id, res.mergedData);
+        setLedgerData(res.mergedData);
+        setSyncInfo({
+          state: 'synced',
+          pendingCount: res.pendingCount,
+          lastSyncedAt: res.syncedAt,
+          errorMessage: null,
+        });
+      } else {
+        setSyncInfo({
+          state: navigator.onLine ? 'error' : 'offline',
+          pendingCount: res.pendingCount,
+          lastSyncedAt: res.syncedAt,
+          errorMessage: res.error || null,
+        });
+      }
+    },
+    [activeAccount, ledgerData]
+  );
+
+  // Auto-sync on connectivity return & account switch
+  useEffect(() => {
+    if (!activeAccount) return;
+    if (activeAccount.authMode === 'supabase' && isSupabaseConfigured) {
+      void triggerSync(activeAccount, getStoreData(activeAccount.id));
+    }
+    const onOnline = () => void triggerSync();
+    const onOffline = () => setSyncInfo((prev) => ({...prev, state: 'offline'}));
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [activeAccount?.id, activeAccount?.authMode]);
+
   const syncAccountFromStorage = useCallback(() => {
     if (!activeAccount) return;
-    const fresh = getAccounts().find((a) => a.id === activeAccount.id);
-    if (fresh) {
-      setActiveAccount(fresh);
+    if (activeAccount.authMode === 'supabase') {
+      void triggerSync();
+      return;
     }
-  }, [activeAccount]);
+    const fresh = getAccounts().find((a) => a.id === activeAccount.id);
+    if (fresh) setActiveAccount(fresh);
+  }, [activeAccount, triggerSync]);
 
   const updateStoreData = useCallback(
     (updater: (prev: StoreLedgerData) => StoreLedgerData) => {
@@ -148,62 +289,164 @@ export default function App() {
   }, [ledgerData.currencies]);
 
   const handleAuthenticated = (acc: StoreAccount) => {
+    const initialData = getStoreData(acc.id);
     setActiveAccount(acc);
-    setLedgerData(getStoreData(acc.id));
+    setLedgerData(initialData);
     setView('dashboard');
+    if (acc.authMode === 'supabase') {
+      void triggerSync(acc, initialData);
+    }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    if (activeAccount?.authMode === 'supabase') {
+      const client = getSupabaseClient();
+      if (client) await client.auth.signOut();
+    }
     setActiveStoreId(null);
     setActiveAccount(null);
     setLedgerData({customers: [], transactions: [], currencies: []});
   };
 
   const handleSaveCustomer = (customer: Customer) => {
+    const stamped: Customer = {...customer, updatedAt: new Date().toISOString(), deletedAt: null};
     updateStoreData((prev) => {
-      const exists = prev.customers.some((c) => c.id === customer.id);
+      const exists = prev.customers.some((c) => c.id === stamped.id);
       return {
         ...prev,
         customers: exists
-          ? prev.customers.map((c) => (c.id === customer.id ? customer : c))
-          : [customer, ...prev.customers],
+          ? prev.customers.map((c) => (c.id === stamped.id ? stamped : c))
+          : [stamped, ...prev.customers],
       };
     });
+    if (activeAccount?.authMode === 'supabase') {
+      void queueEntityChange({
+        storeId: activeAccount.id,
+        entity: 'customer',
+        entityId: stamped.id,
+        operation: 'upsert',
+        payload: stamped,
+      }).then(() => void triggerSync());
+    }
   };
 
   const handleDeleteCustomer = (customerId: string) => {
+    const target = ledgerData.customers.find((c) => c.id === customerId);
+    const nowIso = new Date().toISOString();
     updateStoreData((prev) => ({
       ...prev,
       customers: prev.customers.filter((c) => c.id !== customerId),
       transactions: prev.transactions.filter((t) => t.customerId !== customerId),
     }));
+    if (activeAccount?.authMode === 'supabase' && target) {
+      void queueEntityChange({
+        storeId: activeAccount.id,
+        entity: 'customer',
+        entityId: customerId,
+        operation: 'delete',
+        payload: {...target, deletedAt: nowIso, updatedAt: nowIso},
+      }).then(() => void triggerSync());
+    }
   };
 
   const handleSaveTransaction = (tx: Transaction) => {
+    const stamped: Transaction = {...tx, updatedAt: new Date().toISOString(), deletedAt: null};
     updateStoreData((prev) => {
-      const exists = prev.transactions.some((t) => t.id === tx.id);
+      const exists = prev.transactions.some((t) => t.id === stamped.id);
       return {
         ...prev,
         transactions: exists
-          ? prev.transactions.map((t) => (t.id === tx.id ? tx : t))
-          : [tx, ...prev.transactions],
+          ? prev.transactions.map((t) => (t.id === stamped.id ? stamped : t))
+          : [stamped, ...prev.transactions],
       };
     });
+    if (activeAccount?.authMode === 'supabase') {
+      void queueEntityChange({
+        storeId: activeAccount.id,
+        entity: 'transaction',
+        entityId: stamped.id,
+        operation: 'upsert',
+        payload: stamped,
+      }).then(() => void triggerSync());
+    }
   };
 
   const handleDeleteTransaction = (txId: string) => {
+    const target = ledgerData.transactions.find((t) => t.id === txId);
+    const nowIso = new Date().toISOString();
     updateStoreData((prev) => ({
       ...prev,
       transactions: prev.transactions.filter((t) => t.id !== txId),
     }));
+    if (activeAccount?.authMode === 'supabase' && target) {
+      void queueEntityChange({
+        storeId: activeAccount.id,
+        entity: 'transaction',
+        entityId: txId,
+        operation: 'delete',
+        payload: {...target, deletedAt: nowIso, updatedAt: nowIso},
+      }).then(() => void triggerSync());
+    }
   };
 
   const handleSaveCurrencies = (nextCurrencies: Currency[]) => {
-    updateStoreData((prev) => ({...prev, currencies: nextCurrencies}));
+    const nowIso = new Date().toISOString();
+    const stamped = nextCurrencies.map((c) => ({...c, updatedAt: c.updatedAt || nowIso}));
+    updateStoreData((prev) => ({...prev, currencies: stamped}));
+    if (activeAccount?.authMode === 'supabase') {
+      void Promise.all(
+        stamped.map((c) =>
+          queueEntityChange({
+            storeId: activeAccount.id,
+            entity: 'currency',
+            entityId: c.code,
+            operation: 'upsert',
+            payload: c,
+          })
+        )
+      ).then(() => void triggerSync());
+    }
   };
 
   const handleRestoreData = (nextData: StoreLedgerData) => {
-    updateStoreData(() => nextData);
+    const nowIso = new Date().toISOString();
+    const stampedData: StoreLedgerData = {
+      currencies: nextData.currencies.map((c) => ({...c, updatedAt: nowIso, deletedAt: null})),
+      customers: nextData.customers.map((c) => ({...c, updatedAt: nowIso, deletedAt: null})),
+      transactions: nextData.transactions.map((t) => ({...t, updatedAt: nowIso, deletedAt: null})),
+    };
+    updateStoreData(() => stampedData);
+    if (activeAccount?.authMode === 'supabase') {
+      void Promise.all([
+        ...stampedData.currencies.map((c) =>
+          queueEntityChange({
+            storeId: activeAccount.id,
+            entity: 'currency',
+            entityId: c.code,
+            operation: 'upsert',
+            payload: c,
+          })
+        ),
+        ...stampedData.customers.map((c) =>
+          queueEntityChange({
+            storeId: activeAccount.id,
+            entity: 'customer',
+            entityId: c.id,
+            operation: 'upsert',
+            payload: c,
+          })
+        ),
+        ...stampedData.transactions.map((t) =>
+          queueEntityChange({
+            storeId: activeAccount.id,
+            entity: 'transaction',
+            entityId: t.id,
+            operation: 'upsert',
+            payload: t,
+          })
+        ),
+      ]).then(() => void triggerSync(activeAccount, stampedData));
+    }
   };
 
   const openNewTransaction = (customerId?: string, type: TransactionType = 'debt') => {
@@ -225,7 +468,6 @@ export default function App() {
     setView('statements');
   };
 
-  // Guest / unauthenticated screen
   if (!activeAccount) {
     return (
       <>
@@ -239,6 +481,7 @@ export default function App() {
           open={adminOpen}
           onClose={() => setAdminOpen(false)}
           onDataUpdated={syncAccountFromStorage}
+          currentAccount={null}
         />
         <OfflineIndicator />
       </>
@@ -246,13 +489,14 @@ export default function App() {
   }
 
   const planSpec = getPlanSpec(activeAccount.licensePlan);
-  const daysLeft = getDaysRemaining(activeAccount.licenseExpiresAt);
+  const daysLeft = getDaysRemaining(activeAccount.licenseExpiresAt, activeAccount.licensePlan);
+  const activeSub = isLicenseActive(activeAccount);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
+    <div className="min-h-screen bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex">
       {/* Desktop Sidebar (256px) */}
-      <aside className="no-print hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 h-screen">
-        <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+      <aside className="no-print hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 border-l border-slate-200 dark:border-forest-800 bg-white dark:bg-charcoal sticky top-0 h-screen">
+        <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-forest-800">
           <DinatiLogo onSecretTrigger={() => setAdminOpen(true)} size="md" />
         </div>
 
@@ -267,8 +511,8 @@ export default function App() {
                 onClick={() => setView(item.id)}
                 className={`w-full flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   active
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+                    ? 'bg-emerald-50 dark:bg-forest-900 text-forest-800 dark:text-gold-300 border border-transparent dark:border-gold-500/25'
+                    : 'text-slate-600 dark:text-slate-300/80 hover:bg-slate-100 dark:hover:bg-forest-950 hover:text-slate-900 dark:hover:text-[#f5f1e6]'
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -276,28 +520,41 @@ export default function App() {
               </button>
             );
           })}
+
+          {activeAccount.role === 'owner' && (
+            <button
+              type="button"
+              onClick={() => setAdminOpen(true)}
+              className="w-full flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium text-gold-600 dark:text-gold-400 hover:bg-gold-500/10 cursor-pointer"
+            >
+              <Shield className="h-4 w-4 shrink-0" />
+              <span>مركز إدارة المالك</span>
+            </button>
+          )}
         </nav>
 
         {/* Active store info & switch */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+        <div className="p-4 border-t border-slate-200 dark:border-forest-800 space-y-3">
           <div className="text-xs">
-            <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <p className="font-semibold text-slate-900 dark:text-[#f5f1e6] truncate">
               {activeAccount.storeName}
             </p>
-            <p className="mt-0.5 text-slate-500 dark:text-slate-400 tabular-nums">
+            <p className="mt-0.5 text-slate-500 dark:text-gold-400/90 tabular-nums">
               {planSpec?.nameAr || 'تجريبي'}
               {activeAccount.licensePlan === 'lifetime'
                 ? ' · دائم'
-                : daysLeft !== null
-                  ? ` · متبقي ${daysLeft} يوم`
-                  : ''}
+                : !activeSub
+                  ? ' · غير نشط'
+                  : daysLeft !== null
+                    ? ` · ${daysLeft} يوم`
+                    : ''}
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handleLogout}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              onClick={() => void handleLogout()}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-forest-800 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
             >
               <ArrowRightLeft className="h-3.5 w-3.5" />
               <span>تبديل / خروج</span>
@@ -305,7 +562,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-forest-800 text-slate-600 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
               aria-label="تبديل المظهر"
             >
               {theme === 'light' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
@@ -316,46 +573,76 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Sticky Top Bar (compact 56px-64px) */}
-        <header className="no-print sticky top-0 z-30 min-h-14 lg:h-16 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 lg:px-8 flex items-center justify-between gap-4">
+        {/* Sticky Top Bar */}
+        <header className="no-print sticky top-0 z-30 min-h-14 lg:h-16 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-charcoal/95 backdrop-blur-md border-b border-slate-200 dark:border-forest-800 px-4 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <div className="lg:hidden">
               <DinatiLogo onSecretTrigger={() => setAdminOpen(true)} size="sm" showText={false} />
             </div>
             <div className="min-w-0">
-              <h1 className="font-display text-base lg:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+              <h1 className="font-display text-base lg:text-lg font-bold text-slate-900 dark:text-[#f5f1e6] truncate">
                 {VIEW_TITLES[view]}
               </h1>
               <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
-                {activeAccount.storeName} · {activeAccount.username}
+                {activeAccount.storeName} · {activeAccount.email || activeAccount.username}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Compact Cloud Sync Status Control */}
+            <button
+              type="button"
+              onClick={() => void triggerSync()}
+              title={syncInfo.errorMessage || 'حالة المزامنة السحابية'}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-forest-800 px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
+            >
+              {syncInfo.state === 'syncing' ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-gold-400" />
+              ) : syncInfo.state === 'synced' ? (
+                <Cloud className="h-3.5 w-3.5 text-emerald-500" />
+              ) : (
+                <CloudOff className="h-3.5 w-3.5 text-slate-400" />
+              )}
+              <span>
+                {syncInfo.state === 'syncing'
+                  ? 'مزامنة...'
+                  : syncInfo.state === 'synced'
+                    ? 'متزامن'
+                    : syncInfo.state === 'offline'
+                      ? `أوفلاين (${syncInfo.pendingCount})`
+                      : syncInfo.state === 'error'
+                        ? 'تعذرت المزامنة'
+                        : 'محلي'}
+              </span>
+            </button>
+
             <div className="hidden sm:block">
               <PWAInstallButton compact />
             </div>
+
             <button
               type="button"
               onClick={() => openNewTransaction(undefined, 'debt')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 lg:px-4 py-2 text-xs lg:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-forest-700 dark:bg-gold-500 px-3.5 lg:px-4 py-2 text-xs lg:text-sm font-bold text-white dark:text-obsidian hover:bg-forest-800 dark:hover:bg-gold-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
             >
               <Plus className="h-4 w-4 shrink-0" />
               <span>حركة جديدة</span>
             </button>
+
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
               aria-label="تبديل المظهر"
             >
               {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
             </button>
+
             <button
               type="button"
-              onClick={handleLogout}
-              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              onClick={() => void handleLogout()}
+              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
               aria-label="تسجيل الخروج"
             >
               <LogOut className="h-4 w-4" />
@@ -366,11 +653,11 @@ export default function App() {
         {/* Active View Body */}
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 lg:px-8 py-6 pb-24 lg:pb-10">
           {(view === 'backup' || view === 'currencies') && (
-            <div className="no-print lg:hidden mb-5 grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1 text-xs">
+            <div className="no-print lg:hidden mb-5 grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 dark:bg-forest-950 p-1 text-xs">
               {(
                 [
                   {id: 'currencies', label: 'العملات'},
-                  {id: 'backup', label: 'النسخ والترخيص'},
+                  {id: 'backup', label: 'النسخ والاشتراك'},
                 ] as {id: AppView; label: string}[]
               ).map((tab) => (
                 <button
@@ -379,7 +666,7 @@ export default function App() {
                   onClick={() => setView(tab.id)}
                   className={`rounded-md py-2 font-medium whitespace-nowrap cursor-pointer ${
                     view === tab.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      ? 'bg-white dark:bg-forest-800 text-slate-900 dark:text-gold-300 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
@@ -388,6 +675,7 @@ export default function App() {
               ))}
             </div>
           )}
+
           {view === 'dashboard' && (
             <DashboardView
               customers={ledgerData.customers}
@@ -447,10 +735,10 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (5 compact thumb tabs, <= 64px height) */}
+      {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="التنقل الرئيسي"
-        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-16 pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center"
+        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-16 pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-charcoal/95 backdrop-blur-md border-t border-slate-200 dark:border-forest-800 grid grid-cols-5 items-center"
       >
         {(
           [
@@ -473,7 +761,7 @@ export default function App() {
               onClick={() => setView(item.id)}
               className={`flex flex-col items-center justify-center gap-1 h-full min-h-[44px] transition-colors cursor-pointer ${
                 active
-                  ? 'text-emerald-700 dark:text-emerald-400'
+                  ? 'text-forest-700 dark:text-gold-400'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
@@ -500,6 +788,7 @@ export default function App() {
         open={adminOpen}
         onClose={() => setAdminOpen(false)}
         onDataUpdated={syncAccountFromStorage}
+        currentAccount={activeAccount}
       />
 
       <OfflineIndicator />

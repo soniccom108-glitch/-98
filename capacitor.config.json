@@ -7,6 +7,10 @@
   },
   "android": {
     "allowMixedContent": false,
-    "backgroundColor": "#f8fafc"
+    "backgroundColor": "#0b0e0d"
+  },
+  "ios": {
+    "backgroundColor": "#0b0e0d",
+    "contentInset": "automatic"
   }
 }

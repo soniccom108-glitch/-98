@@ -32,12 +32,27 @@ export function normalizePhoneForWhatsApp(phone: string): string {
   return phone.replace(/[^0-9]/g, '');
 }
 
+export function roundMoney(value: number): number {
+  const num = Number.isFinite(value) ? value : 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
 export function filterTransactionsByPeriod(
   transactions: Transaction[],
   period: StatementPeriod,
-  anchorDate: string
+  anchorDate: string,
+  fromDate?: string,
+  toDate?: string
 ): Transaction[] {
-  if (period === 'all' || !anchorDate) return transactions;
+  if (period === 'all') return transactions;
+  if (period === 'custom') {
+    return transactions.filter((t) => {
+      if (fromDate && t.date < fromDate) return false;
+      if (toDate && t.date > toDate) return false;
+      return true;
+    });
+  }
+  if (!anchorDate) return transactions;
   if (period === 'daily') {
     return transactions.filter((t) => t.date === anchorDate);
   }
@@ -58,11 +73,11 @@ export function computeBalanceByCurrency(
       map[tx.currencyCode] = {symbol: tx.currencySymbol, debt: 0, payment: 0, net: 0};
     }
     if (tx.type === 'debt') {
-      map[tx.currencyCode].debt += tx.amount;
-      map[tx.currencyCode].net += tx.amount;
+      map[tx.currencyCode].debt = roundMoney(map[tx.currencyCode].debt + tx.amount);
+      map[tx.currencyCode].net = roundMoney(map[tx.currencyCode].net + tx.amount);
     } else {
-      map[tx.currencyCode].payment += tx.amount;
-      map[tx.currencyCode].net -= tx.amount;
+      map[tx.currencyCode].payment = roundMoney(map[tx.currencyCode].payment + tx.amount);
+      map[tx.currencyCode].net = roundMoney(map[tx.currencyCode].net - tx.amount);
     }
   }
   return map;
@@ -82,15 +97,27 @@ export function computeBaseTotals(transactions: Transaction[]): {
       totalPaymentBase += tx.baseAmount;
     }
   }
+  totalDebtBase = roundMoney(totalDebtBase);
+  totalPaymentBase = roundMoney(totalPaymentBase);
   return {
     totalDebtBase,
     totalPaymentBase,
-    netBalanceBase: totalDebtBase - totalPaymentBase,
+    netBalanceBase: roundMoney(totalDebtBase - totalPaymentBase),
   };
 }
 
-export function buildStatementPeriodLabel(period: StatementPeriod, anchorDate: string): string {
+export function buildStatementPeriodLabel(
+  period: StatementPeriod,
+  anchorDate: string,
+  fromDate?: string,
+  toDate?: string
+): string {
   if (period === 'all') return 'كشف حساب شامل (جميع الفترات)';
+  if (period === 'custom') {
+    const f = fromDate ? formatDateAr(fromDate) : 'البداية';
+    const t = toDate ? formatDateAr(toDate) : 'اليوم';
+    return `كشف حساب مخصص (${f} — ${t})`;
+  }
   if (period === 'daily') return `كشف حساب يومي (${formatDateAr(anchorDate)})`;
   if (period === 'monthly') return `كشف حساب شهري (${anchorDate.slice(0, 7)})`;
   return `كشف حساب سنوي (${anchorDate.slice(0, 4)})`;
