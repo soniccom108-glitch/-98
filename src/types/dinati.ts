@@ -55,6 +55,8 @@ export interface Transaction {
   date: string;
   /** HH:mm */
   time: string;
+  /** Optional YYYY-MM-DD expected payment date (for debts) */
+  dueDate?: string | null;
   createdAt: string;
   updatedAt?: string;
   deletedAt?: string | null;
@@ -66,9 +68,35 @@ export interface Customer {
   phone: string;
   address: string;
   notes: string;
+  /** Optional credit limit in the store's base/default currency. */
+  creditLimit?: number | null;
   createdAt: string;
   updatedAt?: string;
   deletedAt?: string | null;
+}
+
+export type ReminderTone = 'friendly' | 'followup' | 'formal';
+
+export interface TransactionAuditSnapshot {
+  type: TransactionType;
+  amount: number;
+  currencyCode: string;
+  currencySymbol: string;
+  date: string;
+  time: string;
+  dueDate?: string | null;
+  note: string;
+  itemsCount: number;
+}
+
+export interface TransactionAuditEntry {
+  id: string;
+  transactionId: string;
+  customerName: string;
+  action: 'created' | 'updated' | 'deleted';
+  beforeSnapshot: TransactionAuditSnapshot | null;
+  afterSnapshot: TransactionAuditSnapshot | null;
+  createdAt: string;
 }
 
 export interface StoreLedgerData {
@@ -89,6 +117,12 @@ export interface StoreAccount {
   password?: string;
   role?: UserRole;
   authMode?: AuthMode;
+  authProvider?: 'google' | 'email' | 'both';
+  hasPassword?: boolean;
+  hasRecoveryCode?: boolean;
+  currentSessionId?: string | null;
+  logoDataUrl?: string | null;
+  statementFooter?: string;
   createdAt: string;
   updatedAt?: string;
   licenseKey: string | null;
@@ -186,10 +220,21 @@ export interface SyncQueueItem {
 export interface CloudBackupSummary {
   id: string;
   label: string;
+  kind?: 'manual' | 'daily_auto';
+  dayKey?: string | null;
   appVersion: string;
   customerCount: number;
   transactionCount: number;
   createdAt: string;
+}
+
+export interface UserSessionInfo {
+  id: string;
+  deviceLabel: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
 }
 
 export interface BackupPayload {

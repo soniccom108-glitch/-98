@@ -10,11 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import {
-  buildWhatsAppStatementText,
   computeBalanceByCurrency,
   computeBaseTotals,
   formatMoney,
-  normalizePhoneForWhatsApp,
+  getCustomerOverdueSummary,
   nowDateTimeInputs,
 } from '../lib/format';
 import {generateId} from '../lib/storage';
@@ -29,10 +28,10 @@ interface CustomersViewProps {
   onDeleteCustomer: (customerId: string) => void;
   onOpenNewTx: (customerId: string, type: TransactionType) => void;
   onOpenStatementForCustomer: (customerId: string) => void;
+  onOpenReminderForCustomer?: (customerId: string) => void;
 }
 
 export const CustomersView: React.FC<CustomersViewProps> = ({
-  storeName,
   customers,
   transactions,
   defaultCurrency,
@@ -40,8 +39,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   onDeleteCustomer,
   onOpenNewTx,
   onOpenStatementForCustomer,
+  onOpenReminderForCustomer,
 }) => {
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'overdue' | 'over_limit'>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -50,6 +51,9 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const [notes, setNotes] = useState('');
+  const [creditLimitInput, setCreditLimitInput] = useState('');
+
+  const today = nowDateTimeInputs().date;
 
   const openAdd = () => {
     setEditing(null);
@@ -57,6 +61,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     setPhone('');
     setAddress('');
     setNotes('');
+    setCreditLimitInput('');
     setModalOpen(true);
   };
 
@@ -66,54 +71,115 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     setPhone(c.phone);
     setAddress(c.address);
     setNotes(c.notes);
+    setCreditLimitInput(c.creditLimit && c.creditLimit > 0 ? String(c.creditLimit) : '');
     setModalOpen(true);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const parsedLimit = Number(creditLimitInput);
     onSaveCustomer({
       id: editing ? editing.id : generateId('cust'),
       name: name.trim(),
       phone: phone.trim(),
       address: address.trim(),
       notes: notes.trim(),
+      creditLimit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : null,
       createdAt: editing ? editing.createdAt : new Date().toISOString(),
     });
     setModalOpen(false);
   };
 
+  const allEnriched = useMemo(() => {
+    return customers.map((c) => {
+      const cTxs = transactions.filter((t) => t.customerId === c.id);
+      const byCurrency = computeBalanceByCurrency(cTxs);
+      const base = computeBaseTotals(cTxs);
+      const overdue = getCustomerOverdueSummary(cTxs, today);
+      const overLimit = Boolean(
+        c.creditLimit && c.creditLimit > 0 && base.netBalanceBase > c.creditLimit
+      );
+      return {customer: c, txs: cTxs, byCurrency, base, overdue, overLimit};
+    });
+  }, [customers, transactions, today]);
+
+  const overdueCount = useMemo(
+    () => allEnriched.filter((x) => x.overdue.isOverdue).length,
+    [allEnriched]
+  );
+  const overLimitCount = useMemo(
+    () => allEnriched.filter((x) => x.overLimit).length,
+    [allEnriched]
+  );
+
   const enriched = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return customers
-      .filter(
-        (c) =>
-          !q ||
-          c.name.toLowerCase().includes(q) ||
-          c.phone.toLowerCase().includes(q) ||
-          c.address.toLowerCase().includes(q)
-      )
-      .map((c) => {
-        const cTxs = transactions.filter((t) => t.customerId === c.id);
-        const byCurrency = computeBalanceByCurrency(cTxs);
-        const base = computeBaseTotals(cTxs);
-        return {customer: c, txs: cTxs, byCurrency, base};
+    return allEnriched
+      .filter((x) => {
+        if (statusFilter === 'overdue' && !x.overdue.isOverdue) return false;
+        if (statusFilter === 'over_limit' && !x.overLimit) return false;
+        if (!q) return true;
+        return (
+          x.customer.name.toLowerCase().includes(q) ||
+          x.customer.phone.toLowerCase().includes(q) ||
+          x.customer.address.toLowerCase().includes(q)
+        );
       })
       .sort((a, b) => b.base.netBalanceBase - a.base.netBalanceBase);
-  }, [customers, transactions, search]);
+  }, [allEnriched, search, statusFilter]);
 
   return (
     <div className="space-y-6 dinati-enter">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search className="h-4 w-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="ابحث باسم العميل أو رقم الهاتف..."
-            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-emerald-700 focus:outline-none"
-          />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+          <div className="relative flex-1 min-w-[200px] max-w-md">
+            <Search className="h-4 w-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="ابحث باسم العميل أو رقم الهاتف..."
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-emerald-700 focus:outline-none"
+            />
+          </div>
+          {(overdueCount > 0 || overLimitCount > 0 || statusFilter !== 'all') && (
+            <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className={`rounded-md px-2.5 py-1.5 font-medium cursor-pointer whitespace-nowrap ${
+                  statusFilter === 'all'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                الكل ({customers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('overdue')}
+                className={`rounded-md px-2.5 py-1.5 font-medium cursor-pointer whitespace-nowrap ${
+                  statusFilter === 'overdue'
+                    ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-gold-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                متأخرون ({overdueCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('over_limit')}
+                className={`rounded-md px-2.5 py-1.5 font-medium cursor-pointer whitespace-nowrap ${
+                  statusFilter === 'over_limit'
+                    ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                تجاوز السقف ({overLimitCount})
+              </button>
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -150,21 +216,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           {/* Mobile Touch Cards */}
           <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-            {enriched.map(({customer, txs, byCurrency, base}) => {
-              const cleanPhone = normalizePhoneForWhatsApp(customer.phone);
-              const waText = encodeURIComponent(
-                buildWhatsAppStatementText({
-                  storeName,
-                  customer,
-                  period: 'all',
-                  anchorDate: nowDateTimeInputs().date,
-                  transactions: txs,
-                  defaultCurrency,
-                })
-              );
-              const waHref = cleanPhone
-                ? `https://wa.me/${cleanPhone}?text=${waText}`
-                : `https://wa.me/?text=${waText}`;
+            {enriched.map(({customer, txs, byCurrency, base, overdue, overLimit}) => {
               const currKeys = Object.keys(byCurrency);
 
               return (
@@ -178,6 +230,15 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                         {txs.length} حركة
                         {customer.phone ? ` · ${customer.phone}` : ''}
                       </p>
+                      {(overdue.isOverdue || overLimit) && (
+                        <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-gold-400">
+                          {overdue.isOverdue ? `متأخر ${overdue.maxDaysOverdue} يوم` : ''}
+                          {overdue.isOverdue && overLimit ? ' · ' : ''}
+                          {overLimit ? (
+                            <span className="text-red-600 dark:text-red-400">تجاوز سقف الدين</span>
+                          ) : null}
+                        </p>
+                      )}
                       {currKeys.length > 1 && (
                         <p className="mt-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           {currKeys.map((code) => formatMoney(byCurrency[code].net, byCurrency[code].symbol)).join(' · ')}
@@ -243,15 +304,14 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                       >
                         + دفعة
                       </button>
-                      <a
-                        href={waHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-emerald-700 dark:text-emerald-400 min-h-[42px]"
-                        title="واتساب"
+                      <button
+                        type="button"
+                        onClick={() => onOpenReminderForCustomer?.(customer.id)}
+                        className="rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-emerald-700 dark:text-emerald-400 min-h-[42px] cursor-pointer"
+                        title="رسائل واتساب جاهزة"
                       >
                         <MessageCircle className="h-4 w-4" />
-                      </a>
+                      </button>
                       <button
                         type="button"
                         onClick={() => onOpenStatementForCustomer(customer.id)}
@@ -296,21 +356,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {enriched.map(({customer, txs, byCurrency, base}) => {
-                  const cleanPhone = normalizePhoneForWhatsApp(customer.phone);
-                  const waText = encodeURIComponent(
-                    buildWhatsAppStatementText({
-                      storeName,
-                      customer,
-                      period: 'all',
-                      anchorDate: nowDateTimeInputs().date,
-                      transactions: txs,
-                      defaultCurrency,
-                    })
-                  );
-                  const waHref = cleanPhone
-                    ? `https://wa.me/${cleanPhone}?text=${waText}`
-                    : `https://wa.me/?text=${waText}`;
+                {enriched.map(({customer, txs, byCurrency, base, overdue, overLimit}) => {
                   const currKeys = Object.keys(byCurrency);
 
                   return (
@@ -324,7 +370,21 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                           {txs.length} حركة
-                          {customer.notes ? ` · ${customer.notes}` : ''}
+                          {customer.creditLimit && customer.creditLimit > 0
+                            ? ` · سقف ${formatMoney(customer.creditLimit, defaultCurrency.symbol)}`
+                            : ''}
+                          {overdue.isOverdue ? (
+                            <span className="text-amber-700 dark:text-gold-400 font-medium">
+                              {' '}
+                              · متأخر {overdue.maxDaysOverdue} يوم
+                            </span>
+                          ) : null}
+                          {overLimit ? (
+                            <span className="text-red-600 dark:text-red-400 font-semibold">
+                              {' '}
+                              · تجاوز السقف
+                            </span>
+                          ) : null}
                         </p>
                       </td>
                       <td className="py-3.5 px-4">
@@ -417,15 +477,14 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                             >
                               <FileText className="h-4 w-4" />
                             </button>
-                            <a
-                              href={waHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="p-1.5 rounded-md text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50"
-                              title="إرسال كشف عبر واتساب"
+                            <button
+                              type="button"
+                              onClick={() => onOpenReminderForCustomer?.(customer.id)}
+                              className="p-1.5 rounded-md text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 cursor-pointer"
+                              title="رسائل واتساب جاهزة"
                             >
                               <MessageCircle className="h-4 w-4" />
-                            </a>
+                            </button>
                             <button
                               type="button"
                               onClick={() => openEdit(customer)}
@@ -512,13 +571,28 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  سقف الدين / الحد الائتماني ({defaultCurrency.symbol}) — اختياري
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  dir="ltr"
+                  value={creditLimitInput}
+                  onChange={(e) => setCreditLimitInput(e.target.value)}
+                  placeholder="اتركه فارغاً لعدم وضع حد"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 text-start"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   ملاحظات
                 </label>
                 <input
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="سقف دين أو موعد سداد"
+                  placeholder="موعد سداد معتاد أو تفاصيل إضافية"
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100"
                 />
               </div>

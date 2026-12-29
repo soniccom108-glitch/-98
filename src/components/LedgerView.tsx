@@ -1,10 +1,12 @@
 import React, {useMemo, useState} from 'react';
-import {Download, Pencil, Plus, Search, Trash2} from 'lucide-react';
+import {Download, History, Pencil, Plus, Receipt, Search, Trash2} from 'lucide-react';
 import {
+  daysOverdueFromDate,
   exportTransactionsToCsv,
   formatDateAr,
   formatMoney,
   formatNumber,
+  nowDateTimeInputs,
 } from '../lib/format';
 import {Currency, Customer, Transaction} from '../types/dinati';
 
@@ -16,6 +18,8 @@ interface LedgerViewProps {
   onAddNew: () => void;
   onEdit: (tx: Transaction) => void;
   onDelete: (txId: string) => void;
+  onOpenReceipt?: (tx: Transaction) => void;
+  onOpenAuditTrail?: () => void;
 }
 
 export const LedgerView: React.FC<LedgerViewProps> = ({
@@ -26,6 +30,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onAddNew,
   onEdit,
   onDelete,
+  onOpenReceipt,
+  onOpenAuditTrail,
 }) => {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'debt' | 'payment'>('all');
@@ -33,6 +39,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [currencyFilter, setCurrencyFilter] = useState('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const today = nowDateTimeInputs().date;
   const customerMap = useMemo(
     () => new Map(customers.map((c) => [c.id, c.name])),
     [customers]
@@ -131,6 +138,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             <Download className="h-3.5 w-3.5" />
             <span>تصدير Excel</span>
           </button>
+
+          {onOpenAuditTrail && (
+            <button
+              type="button"
+              onClick={onOpenAuditTrail}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-gold-500/40 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-gold-300 hover:bg-slate-50 dark:hover:bg-forest-900 whitespace-nowrap cursor-pointer"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>سجل التعديلات</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -202,6 +220,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     {tx.note ? (tx.items.length > 0 ? ` — ${tx.note}` : tx.note) : ''}
                   </p>
                 )}
+                {tx.type === 'debt' && tx.dueDate && (
+                  <p
+                    className={`text-[11px] font-mono tabular-nums ${
+                      daysOverdueFromDate(tx.dueDate, today) > 0
+                        ? 'text-red-600 dark:text-red-400 font-semibold'
+                        : 'text-amber-700 dark:text-gold-400'
+                    }`}
+                  >
+                    استحقاق: {formatDateAr(tx.dueDate)}
+                    {daysOverdueFromDate(tx.dueDate, today) > 0
+                      ? ` (متأخر ${daysOverdueFromDate(tx.dueDate, today)} يوم)`
+                      : ''}
+                  </p>
+                )}
                 <div className="flex items-center justify-end gap-2 pt-1">
                   {confirmDeleteId === tx.id ? (
                     <>
@@ -225,6 +257,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     </>
                   ) : (
                     <>
+                      {onOpenReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenReceipt(tx)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-gold-500/40 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-gold-300 min-h-[36px] cursor-pointer"
+                        >
+                          <Receipt className="h-3.5 w-3.5" />
+                          <span>إيصال</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onEdit(tx)}
@@ -301,7 +343,21 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                           {tx.note}
                         </div>
                       )}
-                      {tx.items.length === 0 && !tx.note && (
+                      {tx.type === 'debt' && tx.dueDate && (
+                        <div
+                          className={`text-[11px] font-mono tabular-nums mt-0.5 ${
+                            daysOverdueFromDate(tx.dueDate, today) > 0
+                              ? 'text-red-600 dark:text-red-400 font-semibold'
+                              : 'text-amber-700 dark:text-gold-400'
+                          }`}
+                        >
+                          استحقاق: {formatDateAr(tx.dueDate)}
+                          {daysOverdueFromDate(tx.dueDate, today) > 0
+                            ? ` (متأخر ${daysOverdueFromDate(tx.dueDate, today)} يوم)`
+                            : ''}
+                        </div>
+                      )}
+                      {tx.items.length === 0 && !tx.note && !tx.dueDate && (
                         <span className="text-xs text-slate-400">—</span>
                       )}
                     </td>
@@ -345,6 +401,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         </div>
                       ) : (
                         <div className="inline-flex items-center gap-1">
+                          {onOpenReceipt && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenReceipt(tx)}
+                              className="p-1.5 rounded-md text-emerald-700 dark:text-gold-300 hover:bg-emerald-50 dark:hover:bg-forest-900 cursor-pointer"
+                              title={tx.type === 'payment' ? 'سند قبض / إيصال' : 'إشعار دين'}
+                            >
+                              <Receipt className="h-4 w-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onEdit(tx)}

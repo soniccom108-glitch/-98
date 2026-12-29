@@ -6,12 +6,12 @@ import {
   SyncQueueItem,
 } from '../types/dinati';
 import {
+  canUseCloudApi,
   callCreateBackupApi,
   callListBackupsApi,
   callRestoreBackupApi,
   callSyncApi,
 } from './api';
-import { isFirebaseConfigured } from './firebase';
 import {
   enqueueSyncItem,
   getSyncMeta,
@@ -87,7 +87,7 @@ export async function pushAndPullCloud(
   account: StoreAccount,
   localData: StoreLedgerData
 ): Promise<SyncResult> {
-  if (!isFirebaseConfigured || account.authMode !== 'cloud') {
+  if (!canUseCloudApi() || account.authMode !== 'cloud') {
     return {
       ok: false,
       mergedData: localData,
@@ -159,7 +159,7 @@ export async function createCloudBackup(
   data: StoreLedgerData,
   label = 'نسخة سحابية يدوية'
 ): Promise<{ ok: boolean; backup?: CloudBackupSummary; error?: string }> {
-  if (!isFirebaseConfigured || account.authMode !== 'cloud') {
+  if (!canUseCloudApi() || account.authMode !== 'cloud') {
     return { ok: false, error: 'النسخ السحابي يتطلب تسجيل الدخول بحساب سحابي.' };
   }
   try {
@@ -176,7 +176,7 @@ export async function createCloudBackup(
 export async function listCloudBackups(
   account: StoreAccount
 ): Promise<{ ok: boolean; backups: CloudBackupSummary[]; error?: string }> {
-  if (!isFirebaseConfigured || account.authMode !== 'cloud') {
+  if (!canUseCloudApi() || account.authMode !== 'cloud') {
     return { ok: false, backups: [], error: 'النسخ السحابي يتطلب تسجيل الدخول بحساب سحابي.' };
   }
   try {
@@ -195,7 +195,7 @@ export async function restoreCloudBackupById(
   account: StoreAccount,
   backupId: string
 ): Promise<{ ok: boolean; data?: StoreLedgerData; error?: string }> {
-  if (!isFirebaseConfigured || account.authMode !== 'cloud') {
+  if (!canUseCloudApi() || account.authMode !== 'cloud') {
     return { ok: false, error: 'الاستعادة السحابية تتطلب تسجيل الدخول بحساب سحابي.' };
   }
   try {

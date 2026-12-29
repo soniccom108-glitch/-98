@@ -7,6 +7,7 @@ import {
   DatabaseBackup,
   FileText,
   LayoutDashboard,
+  Lock,
   LogOut,
   Moon,
   Plus,
@@ -17,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import {AdminPanelModal} from './components/AdminPanelModal';
+import {AuditTrailModal} from './components/AuditTrailModal';
 import {AuthScreen} from './components/AuthScreen';
 import {BackupView} from './components/BackupView';
 import {CurrenciesView} from './components/CurrenciesView';
@@ -24,13 +26,25 @@ import {CustomersView} from './components/CustomersView';
 import {DashboardView} from './components/DashboardView';
 import {DinatiLogo} from './components/DinatiLogo';
 import {LedgerView} from './components/LedgerView';
+import {LocalMergeModal} from './components/LocalMergeModal';
 import {OfflineIndicator} from './components/OfflineIndicator';
+import {PinLockOverlay} from './components/PinLockOverlay';
 import {PWAInstallButton} from './components/PWAInstallButton';
+import {ReceiptModal} from './components/ReceiptModal';
+import {ReminderModal} from './components/ReminderModal';
 import {StatementsView} from './components/StatementsView';
 import {TransactionModal} from './components/TransactionModal';
 import { onAuthStateChanged } from 'firebase/auth';
-import { fetchMeAccount, fetchPublicSettings } from './lib/api';
+import {
+  canUseCloudApi,
+  fetchMeAccount,
+  fetchPublicSettings,
+  logoutServerSession,
+  tryFetchCurrentSession,
+} from './lib/api';
+import { appendLocalAuditLog, toAuditSnapshot } from './lib/audit';
 import { auth, isFirebaseConfigured, logOutFirebase } from './lib/firebase';
+import { getPinConfig } from './lib/pinLock';
 import {
   getAccounts,
   getActiveStoreId,
@@ -98,11 +112,21 @@ export default function App() {
   const [adminOpen, setAdminOpen] = useState(false);
 
   const [syncInfo, setSyncInfo] = useState<SyncStatusInfo>({
-    state: isFirebaseConfigured ? 'idle' : 'local_only',
+    state: canUseCloudApi() ? 'idle' : 'local_only',
     pendingCount: 0,
     lastSyncedAt: null,
     errorMessage: null,
   });
+
+  // One-time prompt state before merging local device data into a cloud account
+  const [mergePrompt, setMergePrompt] = useState<{
+    targetAccount: StoreAccount;
+    storeNames: string[];
+    currencies: Currency[];
+    customers: Customer[];
+    transactions: Transaction[];
+  } | null>(null);
+  const [mergeBusy, setMergeBusy] = useState(false);
 
   // Transaction modal state
   const [txModalOpen, setTxModalOpen] = useState(false);
@@ -110,6 +134,24 @@ export default function App() {
   const [txDefaultType, setTxDefaultType] = useState<TransactionType>('debt');
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [statementCustomerId, setStatementCustomerId] = useState<string>('all');
+
+  // Receipt, reminder, audit trail & quick PIN lock state
+  const [receiptTx, setReceiptTx] = useState<Transaction | null>(null);
+  const [reminderCustomerId, setReminderCustomerId] = useState<string | null>(null);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [pinVersion, setPinVersion] = useState(0);
+  const [isPinLocked, setIsPinLocked] = useState<boolean>(() => {
+    const id = getActiveStoreId();
+    if (!id) return false;
+    const cfg = getPinConfig(id);
+    return Boolean(cfg?.autoLockOnLoad);
+  });
+
+  const activePinConfig = useMemo(() => {
+    if (!activeAccount) return null;
+    void pinVersion;
+    return getPinConfig(activeAccount.id);
+  }, [activeAccount, pinVersion]);
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -131,28 +173,89 @@ export default function App() {
     });
   }, []);
 
-  // Restore persistent Firebase Auth session across reloads
+  const checkLocalMergeCandidate = useCallback((cloudAccount: StoreAccount) => {
+    if (cloudAccount.authMode !== 'cloud') return;
+    const flagKey = `dinati_merge_prompted_${cloudAccount.id}`;
+    if (localStorage.getItem(flagKey)) return;
+
+    const localAccounts = getAccounts().filter((a) => a.authMode !== 'cloud');
+    if (localAccounts.length === 0) return;
+
+    const storeNames: string[] = [];
+    const currencyMap = new Map<string, Currency>();
+    const customerMap = new Map<string, Customer>();
+    const txMap = new Map<string, Transaction>();
+
+    for (const loc of localAccounts) {
+      const store = getStoreData(loc.id);
+      const hasRecords = store.customers.length > 0 || store.transactions.length > 0;
+      if (!hasRecords) continue;
+      storeNames.push(loc.storeName);
+      for (const c of store.currencies) {
+        if (!currencyMap.has(c.code)) currencyMap.set(c.code, c);
+      }
+      for (const cust of store.customers) {
+        if (!customerMap.has(cust.id)) customerMap.set(cust.id, cust);
+      }
+      for (const tx of store.transactions) {
+        if (!txMap.has(tx.id)) txMap.set(tx.id, tx);
+      }
+    }
+
+    if (customerMap.size > 0 || txMap.size > 0) {
+      setMergePrompt({
+        targetAccount: cloudAccount,
+        storeNames,
+        currencies: Array.from(currencyMap.values()),
+        customers: Array.from(customerMap.values()),
+        transactions: Array.from(txMap.values()),
+      });
+    }
+  }, []);
+
+  // Restore persistent session from either server HttpOnly cookie (direct email login) or Firebase Auth (Google)
   useEffect(() => {
-    if (!isFirebaseConfigured) return;
+    let active = true;
+
+    const applyCloudSession = (account: StoreAccount, supportPhone: string) => {
+      if (!active) return;
+      if (supportPhone) {
+        saveAdminSettings({ ...getAdminSettings(), supportPhone });
+      }
+      setActiveStoreId(account.id);
+      setActiveAccount((prev) => (prev?.id === account.id ? { ...prev, ...account } : account));
+      setLedgerData(getStoreData(account.id));
+      checkLocalMergeCandidate(account);
+    };
+
+    if (canUseCloudApi()) {
+      void tryFetchCurrentSession().then((res) => {
+        if (res) {
+          applyCloudSession(res.account, res.supportPhone);
+        }
+      });
+    }
+
+    if (!isFirebaseConfigured) {
+      return () => {
+        active = false;
+      };
+    }
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        return;
-      }
+      if (!user || !active) return;
       try {
         const { account, supportPhone } = await fetchMeAccount();
-        if (supportPhone) {
-          saveAdminSettings({ ...getAdminSettings(), supportPhone });
-        }
-        setActiveStoreId(account.id);
-        setActiveAccount(account);
-        setLedgerData(getStoreData(account.id));
+        applyCloudSession(account, supportPhone);
       } catch {
         // Offline or server unreachable — keep any locally cached data usable
       }
     });
-    return () => unsubscribe();
-  }, []);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [checkLocalMergeCandidate]);
 
   // Secret keyboard shortcut Ctrl+Alt+A for Owner Admin Center
   useEffect(() => {
@@ -171,7 +274,7 @@ export default function App() {
       const acc = accountOverride ?? activeAccount;
       const currentData = dataOverride ?? ledgerData;
       if (!acc) return;
-      if (!isFirebaseConfigured || acc.authMode !== 'cloud') {
+      if (!canUseCloudApi() || acc.authMode !== 'cloud') {
         setSyncInfo({
           state: 'local_only',
           pendingCount: 0,
@@ -215,7 +318,7 @@ export default function App() {
   // Auto-sync on connectivity return & account switch
   useEffect(() => {
     if (!activeAccount) return;
-    if (activeAccount.authMode === 'cloud' && isFirebaseConfigured) {
+    if (activeAccount.authMode === 'cloud' && canUseCloudApi()) {
       void triggerSync(activeAccount, getStoreData(activeAccount.id));
     }
     const onOnline = () => void triggerSync();
@@ -278,14 +381,100 @@ export default function App() {
     setLedgerData(initialData);
     setView('dashboard');
     if (acc.authMode === 'cloud') {
+      checkLocalMergeCandidate(acc);
       void triggerSync(acc, initialData);
     }
   };
 
+  const handleConfirmLocalMerge = async () => {
+    if (!mergePrompt) return;
+    setMergeBusy(true);
+    const { targetAccount, currencies, customers, transactions } = mergePrompt;
+    const nowIso = new Date().toISOString();
+    const existing = getStoreData(targetAccount.id);
+
+    const currByCode = new Map<string, Currency>();
+    for (const c of existing.currencies) currByCode.set(c.code, c);
+    for (const c of currencies) {
+      if (!currByCode.has(c.code)) {
+        currByCode.set(c.code, { ...c, updatedAt: nowIso });
+      }
+    }
+    const custById = new Map<string, Customer>();
+    for (const c of existing.customers) custById.set(c.id, c);
+    for (const c of customers) {
+      if (!custById.has(c.id)) {
+        custById.set(c.id, { ...c, updatedAt: nowIso, deletedAt: null });
+      }
+    }
+    const txById = new Map<string, Transaction>();
+    for (const t of existing.transactions) txById.set(t.id, t);
+    for (const t of transactions) {
+      if (!txById.has(t.id)) {
+        txById.set(t.id, { ...t, updatedAt: nowIso, deletedAt: null });
+      }
+    }
+
+    const mergedData: StoreLedgerData = {
+      currencies: Array.from(currByCode.values()),
+      customers: Array.from(custById.values()),
+      transactions: Array.from(txById.values()),
+    };
+
+    saveStoreData(targetAccount.id, mergedData);
+    setLedgerData(mergedData);
+
+    await Promise.all([
+      ...mergedData.currencies.map((c) =>
+        queueEntityChange({
+          storeId: targetAccount.id,
+          entity: 'currency',
+          entityId: c.code,
+          operation: 'upsert',
+          payload: c,
+        })
+      ),
+      ...mergedData.customers.map((c) =>
+        queueEntityChange({
+          storeId: targetAccount.id,
+          entity: 'customer',
+          entityId: c.id,
+          operation: 'upsert',
+          payload: c,
+        })
+      ),
+      ...mergedData.transactions.map((t) =>
+        queueEntityChange({
+          storeId: targetAccount.id,
+          entity: 'transaction',
+          entityId: t.id,
+          operation: 'upsert',
+          payload: t,
+        })
+      ),
+    ]);
+
+    localStorage.setItem(`dinati_merge_prompted_${targetAccount.id}`, 'merged');
+    setMergeBusy(false);
+    setMergePrompt(null);
+    await triggerSync(targetAccount, mergedData);
+  };
+
+  const handleSkipLocalMerge = () => {
+    if (mergePrompt) {
+      localStorage.setItem(`dinati_merge_prompted_${mergePrompt.targetAccount.id}`, 'skipped');
+    }
+    setMergePrompt(null);
+  };
+
   const handleLogout = async () => {
     if (activeAccount?.authMode === 'cloud') {
-      await logOutFirebase().catch(() => {});
+      await logoutServerSession();
+      if (isFirebaseConfigured) {
+        await logOutFirebase().catch(() => {});
+      }
     }
+    setMergePrompt(null);
     setActiveStoreId(null);
     setActiveAccount(null);
     setLedgerData({customers: [], transactions: [], currencies: []});
@@ -333,7 +522,11 @@ export default function App() {
   };
 
   const handleSaveTransaction = (tx: Transaction) => {
+    const existing = ledgerData.transactions.find((t) => t.id === tx.id) || null;
     const stamped: Transaction = {...tx, updatedAt: new Date().toISOString(), deletedAt: null};
+    const customerName =
+      ledgerData.customers.find((c) => c.id === stamped.customerId)?.name || 'عميل';
+
     updateStoreData((prev) => {
       const exists = prev.transactions.some((t) => t.id === stamped.id);
       return {
@@ -343,6 +536,18 @@ export default function App() {
           : [stamped, ...prev.transactions],
       };
     });
+
+    if (activeAccount) {
+      appendLocalAuditLog({
+        storeId: activeAccount.id,
+        transactionId: stamped.id,
+        customerName,
+        action: existing ? 'updated' : 'created',
+        beforeSnapshot: existing ? toAuditSnapshot(existing) : null,
+        afterSnapshot: toAuditSnapshot(stamped),
+      });
+    }
+
     if (activeAccount?.authMode === 'cloud') {
       void queueEntityChange({
         storeId: activeAccount.id,
@@ -352,15 +557,36 @@ export default function App() {
         payload: stamped,
       }).then(() => void triggerSync());
     }
+
+    // Automatically open payment receipt voucher when a new payment is recorded
+    if (!existing && stamped.type === 'payment') {
+      setReceiptTx(stamped);
+    }
   };
 
   const handleDeleteTransaction = (txId: string) => {
     const target = ledgerData.transactions.find((t) => t.id === txId);
     const nowIso = new Date().toISOString();
+    const customerName = target
+      ? ledgerData.customers.find((c) => c.id === target.customerId)?.name || 'عميل'
+      : 'عميل';
+
     updateStoreData((prev) => ({
       ...prev,
       transactions: prev.transactions.filter((t) => t.id !== txId),
     }));
+
+    if (activeAccount && target) {
+      appendLocalAuditLog({
+        storeId: activeAccount.id,
+        transactionId: txId,
+        customerName,
+        action: 'deleted',
+        beforeSnapshot: toAuditSnapshot(target),
+        afterSnapshot: null,
+      });
+    }
+
     if (activeAccount?.authMode === 'cloud' && target) {
       void queueEntityChange({
         storeId: activeAccount.id,
@@ -604,6 +830,18 @@ export default function App() {
               <PWAInstallButton compact />
             </div>
 
+            {activePinConfig && (
+              <button
+                type="button"
+                onClick={() => setIsPinLocked(true)}
+                className="p-2 rounded-lg border border-slate-200 dark:border-gold-500/35 text-slate-600 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
+                title="قفل التطبيق الآن"
+                aria-label="قفل التطبيق الآن"
+              >
+                <Lock className="h-4 w-4" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => openNewTransaction(undefined, 'debt')}
@@ -667,6 +905,7 @@ export default function App() {
               onNavigate={setView}
               onOpenNewTx={openNewTransaction}
               onOpenStatementForCustomer={openStatementForCustomer}
+              onOpenReminderForCustomer={(id) => setReminderCustomerId(id)}
             />
           )}
           {view === 'customers' && (
@@ -679,6 +918,7 @@ export default function App() {
               onDeleteCustomer={handleDeleteCustomer}
               onOpenNewTx={openNewTransaction}
               onOpenStatementForCustomer={openStatementForCustomer}
+              onOpenReminderForCustomer={(id) => setReminderCustomerId(id)}
             />
           )}
           {view === 'ledger' && (
@@ -690,6 +930,8 @@ export default function App() {
               onAddNew={() => openNewTransaction(undefined, 'debt')}
               onEdit={openEditTransaction}
               onDelete={handleDeleteTransaction}
+              onOpenReceipt={(tx) => setReceiptTx(tx)}
+              onOpenAuditTrail={() => setAuditOpen(true)}
             />
           )}
           {view === 'statements' && (
@@ -713,6 +955,9 @@ export default function App() {
               data={ledgerData}
               onRestoreData={handleRestoreData}
               onAccountUpdated={(updated) => setActiveAccount(updated)}
+              onForceLogout={() => void handleLogout()}
+              onLockNow={() => setIsPinLocked(true)}
+              onPinConfigChanged={() => setPinVersion((v) => v + 1)}
             />
           )}
         </main>
@@ -760,11 +1005,53 @@ export default function App() {
         open={txModalOpen}
         onClose={() => setTxModalOpen(false)}
         customers={ledgerData.customers}
+        transactions={ledgerData.transactions}
         currencies={ledgerData.currencies}
         defaultCustomerId={txDefaultCustomerId}
         defaultType={txDefaultType}
         editingTx={editingTx}
         onSave={handleSaveTransaction}
+      />
+
+      <ReceiptModal
+        open={Boolean(receiptTx)}
+        onClose={() => setReceiptTx(null)}
+        account={activeAccount}
+        transaction={receiptTx}
+        customer={
+          receiptTx
+            ? ledgerData.customers.find((c) => c.id === receiptTx.customerId) || null
+            : null
+        }
+        customerTransactions={
+          receiptTx
+            ? ledgerData.transactions.filter((t) => t.customerId === receiptTx.customerId)
+            : []
+        }
+        defaultCurrency={defaultCurrency}
+      />
+
+      <ReminderModal
+        open={Boolean(reminderCustomerId)}
+        onClose={() => setReminderCustomerId(null)}
+        account={activeAccount}
+        customer={
+          reminderCustomerId
+            ? ledgerData.customers.find((c) => c.id === reminderCustomerId) || null
+            : null
+        }
+        customerTransactions={
+          reminderCustomerId
+            ? ledgerData.transactions.filter((t) => t.customerId === reminderCustomerId)
+            : []
+        }
+        defaultCurrency={defaultCurrency}
+      />
+
+      <AuditTrailModal
+        open={auditOpen}
+        onClose={() => setAuditOpen(false)}
+        account={activeAccount}
       />
 
       <AdminPanelModal
@@ -773,6 +1060,29 @@ export default function App() {
         onDataUpdated={syncAccountFromStorage}
         currentAccount={activeAccount}
       />
+
+      <LocalMergeModal
+        open={Boolean(mergePrompt)}
+        customerCount={mergePrompt?.customers.length || 0}
+        transactionCount={mergePrompt?.transactions.length || 0}
+        storeNames={mergePrompt?.storeNames || []}
+        busy={mergeBusy}
+        onMerge={() => void handleConfirmLocalMerge()}
+        onSkip={handleSkipLocalMerge}
+      />
+
+      {isPinLocked && activePinConfig && (
+        <PinLockOverlay
+          storeId={activeAccount.id}
+          storeName={activeAccount.storeName}
+          pinLength={activePinConfig.length}
+          onUnlock={() => setIsPinLocked(false)}
+          onSwitchAccount={() => {
+            setIsPinLocked(false);
+            void handleLogout();
+          }}
+        />
+      )}
 
       <OfflineIndicator />
     </div>

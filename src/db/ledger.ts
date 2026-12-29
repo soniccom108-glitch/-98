@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, ilike, or } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, or } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   adminActivityLogs,
@@ -8,10 +8,12 @@ import {
   currencies,
   customers,
   subscriptions,
+  transactionAuditLogs,
   transactions,
   users,
   type UserRow,
 } from './schema.ts';
+import { generateRecoveryCode, sha256Hex } from '../lib/serverAuth.ts';
 
 export const OFFICIAL_PLAN_CONFIG: Record<
   'weekly' | 'monthly' | 'annual' | 'lifetime',
@@ -22,6 +24,8 @@ export const OFFICIAL_PLAN_CONFIG: Record<
   annual: { priceUsd: '220.00', durationDays: 365 },
   lifetime: { priceUsd: '399.00', durationDays: null },
 };
+
+const MAX_DAILY_AUTO_BACKUPS = 30;
 
 function currencyRowId(userId: number, code: string): string {
   return `u${userId}_${code.trim().toUpperCase()}`;
@@ -50,11 +54,113 @@ function toFiniteNumberString(value: unknown, fallback = '0', decimals = 4): str
   return num.toFixed(decimals);
 }
 
+function toOptionalPositiveLimit(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return num.toFixed(4);
+}
+
+function toOptionalIsoDate(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function buildAuditSnapshot(tx: {
+  type: string;
+  amount: number | string;
+  currencyCode: string;
+  currencySymbol: string;
+  date: string;
+  time: string;
+  dueDate?: string | null;
+  note: string;
+  items: unknown;
+}) {
+  return {
+    type: tx.type === 'payment' ? 'payment' : 'debt',
+    amount: Number(tx.amount) || 0,
+    currencyCode: tx.currencyCode,
+    currencySymbol: tx.currencySymbol,
+    date: tx.date,
+    time: tx.time,
+    dueDate: tx.dueDate || null,
+    note: tx.note || '',
+    itemsCount: Array.isArray(tx.items) ? tx.items.length : 0,
+  };
+}
+
 export interface SyncQueuePayloadItem {
   entity: 'profile' | 'currency' | 'customer' | 'transaction';
   entityId: string;
   operation: 'upsert' | 'delete';
   payload: Record<string, unknown>;
+}
+
+async function ensureDailyAutoBackup(
+  userId: number,
+  snapshot: {
+    currencies: Array<{ deletedAt: string | null } & Record<string, unknown>>;
+    customers: Array<{ deletedAt: string | null } & Record<string, unknown>>;
+    transactions: Array<{ deletedAt: string | null } & Record<string, unknown>>;
+  },
+  now: Date
+): Promise<boolean> {
+  const activeCustomers = snapshot.customers.filter((c) => !c.deletedAt);
+  const activeTransactions = snapshot.transactions.filter((t) => !t.deletedAt);
+  const activeCurrencies = snapshot.currencies.filter((c) => !c.deletedAt);
+  if (activeCustomers.length === 0 && activeTransactions.length === 0) {
+    return false;
+  }
+
+  const dayKey = now.toISOString().slice(0, 10);
+  const existing = await db
+    .select({ id: cloudBackups.id })
+    .from(cloudBackups)
+    .where(
+      and(
+        eq(cloudBackups.userId, userId),
+        eq(cloudBackups.kind, 'daily_auto'),
+        eq(cloudBackups.dayKey, dayKey)
+      )
+    )
+    .limit(1);
+
+  if (existing[0]) return false;
+
+  await db.insert(cloudBackups).values({
+    id: `bkp_auto_${crypto.randomUUID()}`,
+    userId,
+    label: `نسخة يومية تلقائية — ${dayKey}`,
+    kind: 'daily_auto',
+    dayKey,
+    appVersion: 'v2.0',
+    customerCount: activeCustomers.length,
+    transactionCount: activeTransactions.length,
+    payload: {
+      currencies: activeCurrencies,
+      customers: activeCustomers,
+      transactions: activeTransactions,
+    },
+    createdAt: now,
+  });
+
+  // Retain only the latest 30 daily automatic backups per store; manual backups are untouched.
+  const allAuto = await db
+    .select({ id: cloudBackups.id })
+    .from(cloudBackups)
+    .where(and(eq(cloudBackups.userId, userId), eq(cloudBackups.kind, 'daily_auto')))
+    .orderBy(desc(cloudBackups.createdAt));
+
+  if (allAuto.length > MAX_DAILY_AUTO_BACKUPS) {
+    const staleIds = allAuto.slice(MAX_DAILY_AUTO_BACKUPS).map((r) => r.id);
+    if (staleIds.length > 0) {
+      await db.delete(cloudBackups).where(inArray(cloudBackups.id, staleIds));
+    }
+  }
+  return true;
 }
 
 export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueuePayloadItem[]) {
@@ -66,12 +172,13 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
     const rank = { profile: 0, currency: 1, customer: 2, transaction: 3 } as const;
     const ordered = [...items].sort((a, b) => rank[a.entity] - rank[b.entity]);
 
-    // Preload owned customer IDs so transaction mutations cannot reference another user's customer.
+    // Preload owned customer IDs + names so transaction mutations cannot reference another user's customer.
     const ownedCustomers = await db
-      .select({ id: customers.id })
+      .select({ id: customers.id, name: customers.name })
       .from(customers)
       .where(eq(customers.userId, user.id));
     const ownedCustomerIds = new Set(ownedCustomers.map((c) => c.id));
+    const ownedCustomerNames = new Map(ownedCustomers.map((c) => [c.id, c.name]));
 
     for (const item of ordered) {
       const p = item.payload || {};
@@ -99,7 +206,9 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
         const rowId = currencyRowId(user.id, code);
         const incomingUpdated = parseSafeDate(p.updatedAt, now);
         const deletedAt =
-          item.operation === 'delete' ? parseOptionalDate(p.deletedAt) || now : parseOptionalDate(p.deletedAt);
+          item.operation === 'delete'
+            ? parseOptionalDate(p.deletedAt) || now
+            : parseOptionalDate(p.deletedAt);
 
         const existingRows = await db
           .select({ updatedAt: currencies.updatedAt, userId: currencies.userId })
@@ -138,7 +247,9 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
         }
         acceptedKeys.push(itemKey);
       } else if (item.entity === 'customer') {
-        const id = String(p.id || item.entityId || '').trim().slice(0, 120);
+        const id = String(p.id || item.entityId || '')
+          .trim()
+          .slice(0, 120);
         if (!id) continue;
         const existingRows = await db
           .select({ updatedAt: customers.updatedAt, userId: customers.userId })
@@ -151,7 +262,12 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
         const incomingUpdated = parseSafeDate(p.updatedAt, now);
         const createdAt = parseSafeDate(p.createdAt, now);
         const deletedAt =
-          item.operation === 'delete' ? parseOptionalDate(p.deletedAt) || now : parseOptionalDate(p.deletedAt);
+          item.operation === 'delete'
+            ? parseOptionalDate(p.deletedAt) || now
+            : parseOptionalDate(p.deletedAt);
+
+        const creditLimit = toOptionalPositiveLimit(p.creditLimit);
+        const custName = String(p.name || 'عميل').slice(0, 160);
 
         if (!existing || incomingUpdated.getTime() >= existing.updatedAt.getTime()) {
           await db
@@ -159,10 +275,11 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
             .values({
               id,
               userId: user.id,
-              name: String(p.name || 'عميل').slice(0, 160),
+              name: custName,
               phone: String(p.phone || '').slice(0, 40),
               address: String(p.address || '').slice(0, 240),
               notes: String(p.notes || '').slice(0, 1000),
+              creditLimit,
               deletedAt,
               createdAt,
               updatedAt: incomingUpdated,
@@ -170,10 +287,11 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
             .onConflictDoUpdate({
               target: customers.id,
               set: {
-                name: String(p.name || 'عميل').slice(0, 160),
+                name: custName,
                 phone: String(p.phone || '').slice(0, 40),
                 address: String(p.address || '').slice(0, 240),
                 notes: String(p.notes || '').slice(0, 1000),
+                creditLimit,
                 deletedAt,
                 updatedAt: incomingUpdated,
               },
@@ -181,14 +299,19 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
             });
         }
         ownedCustomerIds.add(id);
+        ownedCustomerNames.set(id, custName);
         acceptedKeys.push(itemKey);
       } else if (item.entity === 'transaction') {
-        const id = String(p.id || item.entityId || '').trim().slice(0, 120);
-        const custId = String(p.customerId || '').trim().slice(0, 120);
+        const id = String(p.id || item.entityId || '')
+          .trim()
+          .slice(0, 120);
+        const custId = String(p.customerId || '')
+          .trim()
+          .slice(0, 120);
         if (!id || !custId || !ownedCustomerIds.has(custId)) continue;
 
         const existingRows = await db
-          .select({ updatedAt: transactions.updatedAt, userId: transactions.userId })
+          .select()
           .from(transactions)
           .where(eq(transactions.id, id))
           .limit(1);
@@ -198,9 +321,20 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
         const incomingUpdated = parseSafeDate(p.updatedAt, now);
         const createdAt = parseSafeDate(p.createdAt, now);
         const deletedAt =
-          item.operation === 'delete' ? parseOptionalDate(p.deletedAt) || now : parseOptionalDate(p.deletedAt);
+          item.operation === 'delete'
+            ? parseOptionalDate(p.deletedAt) || now
+            : parseOptionalDate(p.deletedAt);
         const txType = p.type === 'payment' ? 'payment' : 'debt';
         const itemsArr = Array.isArray(p.items) ? p.items.slice(0, 100) : [];
+        const noteStr = String(p.note || '').slice(0, 1000);
+        const amountStr = toFiniteNumberString(p.amount, '0', 4);
+        const currencyCodeStr = String(p.currencyCode || 'SYP').slice(0, 12);
+        const currencySymbolStr = String(p.currencySymbol || 'ل.س').slice(0, 16);
+        const rateStr = toFiniteNumberString(p.exchangeRateSnapshot, '1', 6);
+        const baseAmountStr = toFiniteNumberString(p.baseAmount, '0', 4);
+        const dateStr = String(p.date || now.toISOString().slice(0, 10)).slice(0, 10);
+        const timeStr = String(p.time || '00:00').slice(0, 8);
+        const dueDateStr = txType === 'debt' ? toOptionalIsoDate(p.dueDate) : null;
 
         if (!existing || incomingUpdated.getTime() >= existing.updatedAt.getTime()) {
           await db
@@ -211,14 +345,15 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
               customerId: custId,
               type: txType,
               items: itemsArr,
-              note: String(p.note || '').slice(0, 1000),
-              amount: toFiniteNumberString(p.amount, '0', 4),
-              currencyCode: String(p.currencyCode || 'SYP').slice(0, 12),
-              currencySymbol: String(p.currencySymbol || 'ل.س').slice(0, 16),
-              exchangeRateSnapshot: toFiniteNumberString(p.exchangeRateSnapshot, '1', 6),
-              baseAmount: toFiniteNumberString(p.baseAmount, '0', 4),
-              date: String(p.date || now.toISOString().slice(0, 10)).slice(0, 10),
-              time: String(p.time || '00:00').slice(0, 8),
+              note: noteStr,
+              amount: amountStr,
+              currencyCode: currencyCodeStr,
+              currencySymbol: currencySymbolStr,
+              exchangeRateSnapshot: rateStr,
+              baseAmount: baseAmountStr,
+              date: dateStr,
+              time: timeStr,
+              dueDate: dueDateStr,
               deletedAt,
               createdAt,
               updatedAt: incomingUpdated,
@@ -229,19 +364,73 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
                 customerId: custId,
                 type: txType,
                 items: itemsArr,
-                note: String(p.note || '').slice(0, 1000),
-                amount: toFiniteNumberString(p.amount, '0', 4),
-                currencyCode: String(p.currencyCode || 'SYP').slice(0, 12),
-                currencySymbol: String(p.currencySymbol || 'ل.س').slice(0, 16),
-                exchangeRateSnapshot: toFiniteNumberString(p.exchangeRateSnapshot, '1', 6),
-                baseAmount: toFiniteNumberString(p.baseAmount, '0', 4),
-                date: String(p.date || now.toISOString().slice(0, 10)).slice(0, 10),
-                time: String(p.time || '00:00').slice(0, 8),
+                note: noteStr,
+                amount: amountStr,
+                currencyCode: currencyCodeStr,
+                currencySymbol: currencySymbolStr,
+                exchangeRateSnapshot: rateStr,
+                baseAmount: baseAmountStr,
+                date: dateStr,
+                time: timeStr,
+                dueDate: dueDateStr,
                 deletedAt,
                 updatedAt: incomingUpdated,
               },
               setWhere: eq(transactions.userId, user.id),
             });
+
+          const afterSnap = buildAuditSnapshot({
+            type: txType,
+            amount: amountStr,
+            currencyCode: currencyCodeStr,
+            currencySymbol: currencySymbolStr,
+            date: dateStr,
+            time: timeStr,
+            dueDate: dueDateStr,
+            note: noteStr,
+            items: itemsArr,
+          });
+          const beforeSnap = existing ? buildAuditSnapshot(existing) : null;
+          const customerName = ownedCustomerNames.get(custId) || 'عميل';
+
+          if (!existing && !deletedAt) {
+            await db.insert(transactionAuditLogs).values({
+              id: `aud_${crypto.randomUUID()}`,
+              userId: user.id,
+              transactionId: id,
+              customerName,
+              action: 'created',
+              beforeSnapshot: null,
+              afterSnapshot: afterSnap,
+              createdAt: now,
+            });
+          } else if (existing && !existing.deletedAt && deletedAt) {
+            await db.insert(transactionAuditLogs).values({
+              id: `aud_${crypto.randomUUID()}`,
+              userId: user.id,
+              transactionId: id,
+              customerName,
+              action: 'deleted',
+              beforeSnapshot: beforeSnap,
+              afterSnapshot: null,
+              createdAt: now,
+            });
+          } else if (
+            existing &&
+            !deletedAt &&
+            JSON.stringify(beforeSnap) !== JSON.stringify(afterSnap)
+          ) {
+            await db.insert(transactionAuditLogs).values({
+              id: `aud_${crypto.randomUUID()}`,
+              userId: user.id,
+              transactionId: id,
+              customerName,
+              action: 'updated',
+              beforeSnapshot: beforeSnap,
+              afterSnapshot: afterSnap,
+              createdAt: now,
+            });
+          }
         }
         acceptedKeys.push(itemKey);
       }
@@ -253,46 +442,69 @@ export async function applySyncAndFetchSnapshot(user: UserRow, items: SyncQueueP
       db.select().from(transactions).where(eq(transactions.userId, user.id)),
     ]);
 
+    const mappedCurrencies = currRows.map((row) => ({
+      id: row.code,
+      code: row.code,
+      name: row.name,
+      symbol: row.symbol,
+      rateToBase: Number(row.rateToBase),
+      isDefault: row.isDefault,
+      updatedAt: row.updatedAt.toISOString(),
+      deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+    }));
+
+    const mappedCustomers = custRows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      phone: row.phone,
+      address: row.address,
+      notes: row.notes,
+      creditLimit: row.creditLimit !== null && row.creditLimit !== undefined ? Number(row.creditLimit) : null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+    }));
+
+    const mappedTransactions = txRows.map((row) => ({
+      id: row.id,
+      customerId: row.customerId,
+      type: (row.type === 'payment' ? 'payment' : 'debt') as 'debt' | 'payment',
+      items: Array.isArray(row.items) ? row.items : [],
+      note: row.note,
+      amount: Number(row.amount),
+      currencyCode: row.currencyCode,
+      currencySymbol: row.currencySymbol,
+      exchangeRateSnapshot: Number(row.exchangeRateSnapshot),
+      baseAmount: Number(row.baseAmount),
+      date: row.date,
+      time: row.time,
+      dueDate: row.dueDate || null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+    }));
+
+    // Create at most one automatic daily backup per store when there is real data.
+    const autoBackupCreated = await ensureDailyAutoBackup(
+      user.id,
+      {
+        currencies: mappedCurrencies,
+        customers: mappedCustomers,
+        transactions: mappedTransactions,
+      },
+      now
+    ).catch((err) => {
+      console.error('Daily auto backup skipped:', err);
+      return false;
+    });
+
     return {
       acceptedKeys,
-      currencies: currRows.map((row) => ({
-        id: row.code,
-        code: row.code,
-        name: row.name,
-        symbol: row.symbol,
-        rateToBase: Number(row.rateToBase),
-        isDefault: row.isDefault,
-        updatedAt: row.updatedAt.toISOString(),
-        deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
-      })),
-      customers: custRows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        phone: row.phone,
-        address: row.address,
-        notes: row.notes,
-        createdAt: row.createdAt.toISOString(),
-        updatedAt: row.updatedAt.toISOString(),
-        deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
-      })),
-      transactions: txRows.map((row) => ({
-        id: row.id,
-        customerId: row.customerId,
-        type: row.type === 'payment' ? 'payment' : 'debt',
-        items: Array.isArray(row.items) ? row.items : [],
-        note: row.note,
-        amount: Number(row.amount),
-        currencyCode: row.currencyCode,
-        currencySymbol: row.currencySymbol,
-        exchangeRateSnapshot: Number(row.exchangeRateSnapshot),
-        baseAmount: Number(row.baseAmount),
-        date: row.date,
-        time: row.time,
-        createdAt: row.createdAt.toISOString(),
-        updatedAt: row.updatedAt.toISOString(),
-        deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
-      })),
+      currencies: mappedCurrencies,
+      customers: mappedCustomers,
+      transactions: mappedTransactions,
       syncedAt: now.toISOString(),
+      autoBackupCreated,
     };
   } catch (error) {
     console.error('Database sync failed:', error);
@@ -313,6 +525,8 @@ export async function createCloudBackupRow(params: {
         id,
         userId: params.userId,
         label: params.label.trim().slice(0, 120) || 'نسخة سحابية',
+        kind: 'manual',
+        dayKey: null,
         appVersion: 'v2.0',
         customerCount: params.payload.customers.length,
         transactionCount: params.payload.transactions.length,
@@ -321,15 +535,19 @@ export async function createCloudBackupRow(params: {
       .returning({
         id: cloudBackups.id,
         label: cloudBackups.label,
+        kind: cloudBackups.kind,
+        dayKey: cloudBackups.dayKey,
         appVersion: cloudBackups.appVersion,
         customerCount: cloudBackups.customerCount,
         transactionCount: cloudBackups.transactionCount,
         createdAt: cloudBackups.createdAt,
       });
-    const row = rows[0];
+    const row = rows[0]!;
     return {
       id: row.id,
       label: row.label,
+      kind: row.kind === 'daily_auto' ? 'daily_auto' : 'manual',
+      dayKey: row.dayKey,
       appVersion: row.appVersion,
       customerCount: row.customerCount,
       transactionCount: row.transactionCount,
@@ -347,6 +565,8 @@ export async function listCloudBackupRows(userId: number) {
       .select({
         id: cloudBackups.id,
         label: cloudBackups.label,
+        kind: cloudBackups.kind,
+        dayKey: cloudBackups.dayKey,
         appVersion: cloudBackups.appVersion,
         customerCount: cloudBackups.customerCount,
         transactionCount: cloudBackups.transactionCount,
@@ -355,10 +575,12 @@ export async function listCloudBackupRows(userId: number) {
       .from(cloudBackups)
       .where(eq(cloudBackups.userId, userId))
       .orderBy(desc(cloudBackups.createdAt))
-      .limit(25);
+      .limit(50);
     return rows.map((row) => ({
       id: row.id,
       label: row.label,
+      kind: row.kind === 'daily_auto' ? 'daily_auto' : 'manual',
+      dayKey: row.dayKey,
       appVersion: row.appVersion,
       customerCount: row.customerCount,
       transactionCount: row.transactionCount,
@@ -438,6 +660,51 @@ export async function adminListAccounts(search: string) {
   }
 }
 
+export async function adminIssueRecoveryCode(params: { actor: UserRow; targetUserId: number }) {
+  try {
+    const targetRows = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, params.targetUserId))
+      .limit(1);
+    const target = targetRows[0];
+    if (!target) {
+      return { notFound: true as const };
+    }
+
+    const code = generateRecoveryCode();
+    const hash = sha256Hex(code);
+    const now = new Date();
+
+    await db
+      .update(users)
+      .set({ recoveryCodeHash: hash, updatedAt: now })
+      .where(eq(users.id, target.id));
+
+    // Never store the plaintext recovery code in activity logs.
+    await db.insert(adminActivityLogs).values({
+      id: `log_${crypto.randomUUID()}`,
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email,
+      targetUserId: target.id,
+      targetStoreName: target.storeName,
+      action: 'recovery_code_issued',
+      details: { targetEmail: target.email },
+      createdAt: now,
+    });
+
+    return {
+      notFound: false as const,
+      recoveryCode: code,
+      storeName: target.storeName,
+      email: target.email,
+    };
+  } catch (error) {
+    console.error('Database admin recovery code issue failed:', error);
+    throw new Error('تعذر إصدار رمز استعادة لهذا الحساب.', { cause: error });
+  }
+}
+
 export async function adminActivateSubscription(params: {
   actor: UserRow;
   targetUserId: number;
@@ -460,7 +727,6 @@ export async function adminActivateSubscription(params: {
     const expiresAt =
       spec.durationDays === null ? null : new Date(now.getTime() + spec.durationDays * 86400000);
 
-    // Mark any prior active subscriptions for this user as expired before activating the new one.
     await db
       .update(subscriptions)
       .set({ status: 'expired', updatedAt: now })
@@ -676,5 +942,30 @@ export async function adminUpdateSupportPhone(actor: UserRow, phone: string) {
   } catch (error) {
     console.error('Database support phone update failed:', error);
     throw new Error('تعذر تحديث رقم تواصل الإدارة.', { cause: error });
+  }
+}
+
+export async function listTransactionAuditLogs(userId: number, limit = 150) {
+  try {
+    const safeLimit = Math.min(Math.max(Number(limit) || 150, 1), 300);
+    const rows = await db
+      .select()
+      .from(transactionAuditLogs)
+      .where(eq(transactionAuditLogs.userId, userId))
+      .orderBy(desc(transactionAuditLogs.createdAt))
+      .limit(safeLimit);
+
+    return rows.map((row) => ({
+      id: row.id,
+      transactionId: row.transactionId,
+      customerName: row.customerName,
+      action: row.action as 'created' | 'updated' | 'deleted',
+      beforeSnapshot: (row.beforeSnapshot || null) as Record<string, unknown> | null,
+      afterSnapshot: (row.afterSnapshot || null) as Record<string, unknown> | null,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  } catch (error) {
+    console.error('Database transaction audit log query failed:', error);
+    throw new Error('تعذر تحميل سجل تعديلات الحركات.', { cause: error });
   }
 }

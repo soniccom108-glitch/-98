@@ -1,7 +1,9 @@
 import React, {useMemo} from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   FileText,
+  MessageCircle,
   Plus,
   UserPlus,
 } from 'lucide-react';
@@ -10,6 +12,7 @@ import {
   computeBaseTotals,
   formatDateAr,
   formatMoney,
+  getCustomerOverdueSummary,
   nowDateTimeInputs,
 } from '../lib/format';
 import {AppView, Currency, Customer, Transaction, TransactionType} from '../types/dinati';
@@ -21,6 +24,7 @@ interface DashboardViewProps {
   onNavigate: (view: AppView) => void;
   onOpenNewTx: (customerId?: string, type?: TransactionType) => void;
   onOpenStatementForCustomer: (customerId: string) => void;
+  onOpenReminderForCustomer?: (customerId: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -30,6 +34,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onOpenNewTx,
   onOpenStatementForCustomer,
+  onOpenReminderForCustomer,
 }) => {
   const today = nowDateTimeInputs().date;
 
@@ -49,11 +54,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .sort((a, b) => b.net - a.net)
       .slice(0, 5);
 
+    const overdueDebtors = customers
+      .map((c) => {
+        const cTxs = transactions.filter((t) => t.customerId === c.id);
+        const cBase = computeBaseTotals(cTxs);
+        const overdue = getCustomerOverdueSummary(cTxs, today);
+        return {customer: c, net: cBase.netBalanceBase, overdue};
+      })
+      .filter((x) => x.overdue.isOverdue && x.net > 0)
+      .sort((a, b) => b.overdue.maxDaysOverdue - a.overdue.maxDaysOverdue)
+      .slice(0, 6);
+
     const recentTxs = [...transactions]
       .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))
       .slice(0, 6);
 
-    return {totals, byCurrency, todayTxsCount: todayTxs.length, todayTotals, topDebtors, recentTxs};
+    return {
+      totals,
+      byCurrency,
+      todayTxsCount: todayTxs.length,
+      todayTotals,
+      topDebtors,
+      overdueDebtors,
+      recentTxs,
+    };
   }, [customers, transactions, today]);
 
   const customerMap = useMemo(
@@ -168,6 +192,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <span>إصدار كشف حساب</span>
         </button>
       </section>
+
+      {/* Overdue Debts Alert Panel */}
+      {stats.overdueDebtors.length > 0 && (
+        <section className="rounded-xl border border-amber-300/80 dark:border-gold-500/40 bg-amber-50/70 dark:bg-forest-950/60 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-amber-200 dark:border-gold-500/25 flex items-center justify-between gap-3">
+            <h2 className="font-display text-sm font-bold text-amber-900 dark:text-gold-300 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-gold-400" />
+              <span>المتأخرون عن السداد ({stats.overdueDebtors.length})</span>
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('customers')}
+              className="text-xs font-medium text-amber-900 dark:text-gold-300 hover:underline cursor-pointer"
+            >
+              إدارة الكل
+            </button>
+          </div>
+          <div className="divide-y divide-amber-200/60 dark:divide-forest-900">
+            {stats.overdueDebtors.map(({customer, net, overdue}) => (
+              <div
+                key={customer.id}
+                className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-slate-900 dark:text-[#f5f1e6] truncate">
+                    {customer.name}
+                  </p>
+                  <p className="text-amber-800 dark:text-gold-400/90 tabular-nums">
+                    متأخر {overdue.maxDaysOverdue} يوم
+                    {overdue.earliestDueDate ? ` · استحقاق ${formatDateAr(overdue.earliestDueDate)}` : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-sm font-bold tabular-nums text-red-600 dark:text-red-400">
+                    {formatMoney(net, defaultCurrency.symbol)}
+                  </span>
+                  {onOpenReminderForCustomer && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReminderForCustomer(customer.id)}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1.5 text-white font-medium hover:bg-emerald-800 cursor-pointer"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      <span>تذكير</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenStatementForCustomer(customer.id)}
+                    className="p-1.5 rounded-md border border-amber-300 dark:border-gold-500/40 text-amber-900 dark:text-gold-300 cursor-pointer"
+                    title="كشف حساب"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Main 2-column content */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">

@@ -256,19 +256,28 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
       {/* Printable A4 Statement Sheet */}
       <article className="print-sheet rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
         <header className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-50">
-              {account.storeName}
-            </h2>
-            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              {buildStatementPeriodLabel(period, anchorDate, fromDate, toDate)}
-              {selectedCustomer ? ` · العميل: ${selectedCustomer.name}` : ''}
-            </p>
-            {selectedCustomer?.phone && (
-              <p className="mt-0.5 text-xs font-mono text-slate-500" dir="ltr">
-                {selectedCustomer.phone}
-              </p>
+          <div className="flex items-start gap-3.5">
+            {account.logoDataUrl && (
+              <img
+                src={account.logoDataUrl}
+                alt={account.storeName}
+                className="h-14 w-14 rounded-xl object-cover border border-slate-200 dark:border-gold-500/30 bg-white shrink-0"
+              />
             )}
+            <div>
+              <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-50">
+                {account.storeName}
+              </h2>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                {buildStatementPeriodLabel(period, anchorDate, fromDate, toDate)}
+                {selectedCustomer ? ` · العميل: ${selectedCustomer.name}` : ''}
+              </p>
+              {selectedCustomer?.phone && (
+                <p className="mt-0.5 text-xs font-mono text-slate-500" dir="ltr">
+                  {selectedCustomer.phone}
+                </p>
+              )}
+            </div>
           </div>
           <div className="text-end text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <p>تاريخ الإصدار: {formatDateAr(nowDateTimeInputs().date)}</p>
@@ -382,6 +391,13 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
             </tbody>
           </table>
         </div>
+
+        {account.statementFooter?.trim() && (
+          <footer className="pt-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+            <span>{account.statementFooter}</span>
+            <span className="text-[11px] text-slate-400">صدر عبر ديناتي 2.0</span>
+          </footer>
+        )}
       </article>
     </div>
   );

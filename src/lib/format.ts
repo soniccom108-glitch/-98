@@ -182,6 +182,111 @@ export function buildWhatsAppStatementText(params: {
   return lines.join('\n');
 }
 
+export function daysOverdueFromDate(dueDate: string, todayIso: string): number {
+  if (!dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return 0;
+  const due = Date.parse(`${dueDate}T00:00:00Z`);
+  const today = Date.parse(`${todayIso}T00:00:00Z`);
+  if (Number.isNaN(due) || Number.isNaN(today)) return 0;
+  const diff = Math.floor((today - due) / 86_400_000);
+  return diff > 0 ? diff : 0;
+}
+
+export function getCustomerOverdueSummary(
+  customerTxs: Transaction[],
+  todayIso: string
+): { isOverdue: boolean; maxDaysOverdue: number; earliestDueDate: string | null } {
+  const base = computeBaseTotals(customerTxs);
+  if (base.netBalanceBase <= 0) {
+    return { isOverdue: false, maxDaysOverdue: 0, earliestDueDate: null };
+  }
+  let earliest: string | null = null;
+  let maxDays = 0;
+  for (const tx of customerTxs) {
+    if (tx.type !== 'debt' || !tx.dueDate) continue;
+    const days = daysOverdueFromDate(tx.dueDate, todayIso);
+    if (days > 0) {
+      if (days > maxDays) {
+        maxDays = days;
+        earliest = tx.dueDate;
+      }
+    }
+  }
+  return { isOverdue: maxDays > 0, maxDaysOverdue: maxDays, earliestDueDate: earliest };
+}
+
+export function buildWhatsAppReminderText(params: {
+  tone: 'friendly' | 'followup' | 'formal';
+  storeName: string;
+  storePhone?: string;
+  customer: Customer;
+  customerTxs: Transaction[];
+  defaultCurrency: Currency;
+  earliestDueDate?: string | null;
+  daysOverdue?: number;
+  statementFooter?: string;
+}): string {
+  const {
+    tone,
+    storeName,
+    storePhone,
+    customer,
+    customerTxs,
+    defaultCurrency,
+    earliestDueDate,
+    daysOverdue = 0,
+    statementFooter,
+  } = params;
+
+  const byCurrency = computeBalanceByCurrency(customerTxs);
+  const codes = Object.keys(byCurrency);
+  const base = computeBaseTotals(customerTxs);
+  const lastPayment = [...customerTxs]
+    .filter((t) => t.type === 'payment')
+    .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))[0];
+
+  const balanceLine =
+    codes.length === 1
+      ? formatMoney(byCurrency[codes[0]].net, byCurrency[codes[0]].symbol)
+      : `${formatMoney(base.netBalanceBase, defaultCurrency.symbol)} (معادل)`;
+
+  const duePart =
+    earliestDueDate && daysOverdue > 0
+      ? `\nتاريخ الاستحقاق: ${formatDateAr(earliestDueDate)} (متأخر ${daysOverdue} يوم).`
+      : earliestDueDate
+        ? `\nتاريخ الاستحقاق: ${formatDateAr(earliestDueDate)}.`
+        : '';
+
+  const lastPayPart = lastPayment
+    ? `\nآخر دفعة مسجلة: ${formatMoney(lastPayment.amount, lastPayment.currencySymbol)} بتاريخ ${formatDateAr(lastPayment.date)}.`
+    : '';
+
+  const footer = statementFooter?.trim() ? `\n${statementFooter.trim()}` : '';
+
+  if (tone === 'friendly') {
+    return [
+      `السلام عليكم أستاذ ${customer.name}، تحية طيبة من *${storeName}* 🌿`,
+      `نود الاطمئنان عليكم وإشعاركم بأن رصيدكم الحالي هو: *${balanceLine}*.${duePart}${lastPayPart}`,
+      `شاكرين حسن تعاونكم ونتشرف بخدمتكم دائماً.${footer}`,
+    ].join('\n');
+  }
+
+  if (tone === 'followup') {
+    return [
+      `مرحباً أستاذ ${customer.name} — متابعة ودّية من *${storeName}*.`,
+      `نذكّركم بلطف بمستحق الرصيد المتبقي وقدره *${balanceLine}*.${duePart}${lastPayPart}`,
+      `يرجى إعلامنا بالموعد المناسب لكم للسداد، ولكم جزيل الشكر.${footer}`,
+    ].join('\n');
+  }
+
+  return [
+    `*إشعار مطالبة رسمي — ${storeName}*`,
+    `إلى السيد/ة: ${customer.name}`,
+    `نحيطكم علماً بأن الرصيد المستحق بذمتكم حتى تاريخ ${formatDateAr(nowDateTimeInputs().date)} هو: *${balanceLine}*.${duePart}${lastPayPart}`,
+    storePhone ? `للتنسيق والتسوية يرجى التواصل على: ${storePhone}` : 'يرجى المبادرة بالتسوية في أقرب وقت ممكن.',
+    `مع فائق الاحترام والتقدير.${footer}`,
+  ].join('\n');
+}
+
 export function exportTransactionsToCsv(
   filename: string,
   transactions: Transaction[],

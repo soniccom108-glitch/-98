@@ -16,14 +16,37 @@ export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
+  passwordHash: text('password_hash'),
+  recoveryCodeHash: text('recovery_code_hash'),
+  authProvider: text('auth_provider').notNull().default('google'), // 'google' | 'email' | 'both'
   storeName: text('store_name').notNull().default('متجر ديناتي'),
   ownerName: text('owner_name').notNull().default(''),
   phone: text('phone').notNull().default(''),
   role: text('role').notNull().default('merchant'), // 'merchant' | 'owner'
   defaultCurrencyCode: text('default_currency_code').notNull().default('SYP'),
+  logoDataUrl: text('logo_data_url'),
+  statementFooter: text('statement_footer').notNull().default(''),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    deviceLabel: text('device_label').notNull().default('متصفح ويب'),
+    userAgent: text('user_agent').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    lastActiveAt: timestamp('last_active_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (table) => [index('user_sessions_user_idx').on(table.userId)]
+);
 
 export const appSettings = pgTable('app_settings', {
   id: smallint('id').primaryKey().default(1),
@@ -86,6 +109,7 @@ export const customers = pgTable(
     phone: text('phone').notNull().default(''),
     address: text('address').notNull().default(''),
     notes: text('notes').notNull().default(''),
+    creditLimit: numeric('credit_limit', { precision: 18, scale: 4 }),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -115,6 +139,7 @@ export const transactions = pgTable(
     baseAmount: numeric('base_amount', { precision: 18, scale: 4 }).notNull(),
     date: text('date').notNull(), // YYYY-MM-DD
     time: text('time').notNull().default('00:00'), // HH:mm
+    dueDate: text('due_date'), // Optional YYYY-MM-DD
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -125,6 +150,23 @@ export const transactions = pgTable(
   ]
 );
 
+export const transactionAuditLogs = pgTable(
+  'transaction_audit_logs',
+  {
+    id: text('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    transactionId: text('transaction_id').notNull(),
+    customerName: text('customer_name').notNull().default(''),
+    action: text('action').notNull(), // 'created' | 'updated' | 'deleted'
+    beforeSnapshot: jsonb('before_snapshot'),
+    afterSnapshot: jsonb('after_snapshot'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('tx_audit_logs_user_created_idx').on(table.userId, table.createdAt)]
+);
+
 export const cloudBackups = pgTable(
   'cloud_backups',
   {
@@ -133,13 +175,18 @@ export const cloudBackups = pgTable(
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
     label: text('label').notNull(),
+    kind: text('kind').notNull().default('manual'), // 'manual' | 'daily_auto'
+    dayKey: text('day_key'), // YYYY-MM-DD for daily_auto deduplication
     appVersion: text('app_version').notNull().default('v2.0'),
     customerCount: integer('customer_count').notNull().default(0),
     transactionCount: integer('transaction_count').notNull().default(0),
     payload: jsonb('payload').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index('cloud_backups_user_idx').on(table.userId)]
+  (table) => [
+    index('cloud_backups_user_idx').on(table.userId),
+    index('cloud_backups_user_kind_day_idx').on(table.userId, table.kind, table.dayKey),
+  ]
 );
 
 export const adminActivityLogs = pgTable(
@@ -158,9 +205,11 @@ export const adminActivityLogs = pgTable(
 );
 
 export type UserRow = typeof users.$inferSelect;
+export type UserSessionRow = typeof userSessions.$inferSelect;
 export type SubscriptionRow = typeof subscriptions.$inferSelect;
 export type CurrencyRow = typeof currencies.$inferSelect;
 export type CustomerRow = typeof customers.$inferSelect;
 export type TransactionRow = typeof transactions.$inferSelect;
+export type TransactionAuditLogRow = typeof transactionAuditLogs.$inferSelect;
 export type CloudBackupRow = typeof cloudBackups.$inferSelect;
 export type AdminActivityLogRow = typeof adminActivityLogs.$inferSelect;

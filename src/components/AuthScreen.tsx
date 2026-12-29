@@ -4,23 +4,31 @@ import {
   Check,
   Cloud,
   CloudOff,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
   LogIn,
   Moon,
+  Server,
   ShieldCheck,
   Store,
   Sun,
   UserPlus,
 } from 'lucide-react';
-import { fetchMeAccount, updateMeProfile } from '../lib/api';
+import {
+  canUseCloudApi,
+  fetchMeAccount,
+  getApiBaseUrl,
+  isNativeRuntime,
+  loginWithServerEmail,
+  registerWithServerEmail,
+  resetPasswordWithRecoveryCode,
+  saveApiBaseUrl,
+} from '../lib/api';
 import {
   formatFirebaseError,
   isFirebaseConfigured,
-  registerWithEmail,
-  sendPasswordReset,
-  signInWithEmail,
   signInWithGoogle,
 } from '../lib/firebase';
 import {
@@ -49,44 +57,60 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   isDark,
 }) => {
   const existingAccounts = getAccounts();
+  const cloudAvailable = canUseCloudApi();
+
   const [mode, setMode] = useState<'register' | 'login' | 'reset'>(
-    existingAccounts.length > 0 || isFirebaseConfigured ? 'login' : 'register'
+    existingAccounts.length > 0 || cloudAvailable ? 'login' : 'register'
   );
   const [storeName, setStoreName] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [phone, setPhone] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [recoveryInput, setRecoveryInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
 
-  const completeCloudLogin = async (profilePatch?: {
-    storeName?: string;
-    ownerName?: string;
-    phone?: string;
-  }) => {
-    // First call ensures the user record exists on the server.
-    const initial = await fetchMeAccount();
-    if (profilePatch && (profilePatch.storeName || profilePatch.ownerName || profilePatch.phone)) {
-      await updateMeProfile(profilePatch).catch(() => {});
+  // One-time recovery code interstitial shown after direct email registration or password reset
+  const [pendingRecovery, setPendingRecovery] = useState<{
+    account: StoreAccount;
+    code: string;
+    isReset?: boolean;
+  } | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  // Optional server URL configuration for standalone Android / Windows builds
+  const [showServerConfig, setShowServerConfig] = useState(isNativeRuntime() && !getApiBaseUrl());
+  const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl());
+  const [serverUrlMsg, setServerUrlMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const finalizeCloudLogin = (account: StoreAccount, supportPhone: string, recoveryCode?: string) => {
+    if (supportPhone) {
+      saveAdminSettings({ ...getAdminSettings(), supportPhone });
     }
-    const fresh = profilePatch ? await fetchMeAccount() : initial;
-    if (fresh.supportPhone) {
-      saveAdminSettings({ ...getAdminSettings(), supportPhone: fresh.supportPhone });
+    setActiveStoreId(account.id);
+    if (recoveryCode) {
+      setPendingRecovery({ account, code: recoveryCode });
+      return;
     }
-    setActiveStoreId(fresh.account.id);
-    onAuthenticated(fresh.account);
+    onAuthenticated(account);
   };
 
   const handleGoogleLogin = async () => {
     setError('');
     setInfoMsg('');
+    if (!canUseCloudApi()) {
+      setError('أضف رابط الخادم السحابي أولاً من إعدادات الاتصال بالأسفل.');
+      setShowServerConfig(true);
+      return;
+    }
     setBusy(true);
     try {
       await signInWithGoogle();
-      await completeCloudLogin();
+      const { account, supportPhone } = await fetchMeAccount();
+      finalizeCloudLogin(account, supportPhone);
     } catch (err) {
       setError(formatFirebaseError(err));
     } finally {
@@ -101,17 +125,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setBusy(true);
 
     try {
-      if (isFirebaseConfigured && !seedSampleData) {
-        if (!storeName.trim() || !identifier.trim() || password.length < 6) {
+      if (!seedSampleData && canUseCloudApi()) {
+        if (!storeName.trim() || !identifier.includes('@') || password.length < 6) {
           setError('أدخل اسم المتجر وبريداً إلكترونياً صالحاً وكلمة مرور من 6 أحرف على الأقل.');
           return;
         }
-        await registerWithEmail(identifier, password, ownerName || storeName);
-        await completeCloudLogin({
+        const res = await registerWithServerEmail({
+          email: identifier.trim().toLowerCase(),
+          password,
           storeName: storeName.trim(),
           ownerName: ownerName.trim(),
           phone: phone.trim(),
         });
+        finalizeCloudLogin(res.account, res.supportPhone, res.recoveryCode);
         return;
       }
 
@@ -130,7 +156,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
       onAuthenticated(result.account);
     } catch (err) {
-      setError(formatFirebaseError(err));
+      setError(err instanceof Error ? err.message : 'تعذر إنشاء الحساب حالياً.');
     } finally {
       setBusy(false);
     }
@@ -143,16 +169,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setBusy(true);
 
     try {
-      if (isFirebaseConfigured && identifier.includes('@')) {
-        await signInWithEmail(identifier, password);
-        await completeCloudLogin();
+      if (canUseCloudApi() && identifier.includes('@')) {
+        const res = await loginWithServerEmail(identifier, password);
+        finalizeCloudLogin(res.account, res.supportPhone);
         return;
       }
 
-      // Allow local offline accounts to sign in using username without internet.
+      // Allow offline local accounts to sign in using username without internet.
       const res = await authenticateLocalStore(identifier, password);
       if (res.error || !res.account) {
-        if (isFirebaseConfigured && !identifier.includes('@')) {
+        if (canUseCloudApi() && !identifier.includes('@')) {
           setError('أدخل البريد الإلكتروني لحسابك السحابي، أو استخدم زر الدخول عبر Google.');
         } else {
           setError(res.error || 'بيانات الدخول غير صحيحة.');
@@ -161,7 +187,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
       onAuthenticated(res.account);
     } catch (err) {
-      setError(formatFirebaseError(err));
+      setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول حالياً.');
     } finally {
       setBusy(false);
     }
@@ -171,18 +197,58 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     e.preventDefault();
     setError('');
     setInfoMsg('');
-    if (!isFirebaseConfigured) {
-      setError('استعادة كلمة المرور عبر البريد غير متاحة في الوضع المحلي.');
+    if (!canUseCloudApi()) {
+      setError('أضف رابط الخادم السحابي أولاً لاستعادة الحساب.');
+      return;
+    }
+    if (!identifier.includes('@') || !recoveryInput.trim() || password.length < 6) {
+      setError('أدخل البريد الإلكتروني ورمز الاستعادة وكلمة مرور جديدة من 6 أحرف على الأقل.');
       return;
     }
     setBusy(true);
     try {
-      await sendPasswordReset(identifier);
-      setInfoMsg('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+      const res = await resetPasswordWithRecoveryCode({
+        email: identifier.trim().toLowerCase(),
+        recoveryCode: recoveryInput.trim(),
+        newPassword: password,
+      });
+      if (res.supportPhone) {
+        saveAdminSettings({ ...getAdminSettings(), supportPhone: res.supportPhone });
+      }
+      setActiveStoreId(res.account.id);
+      setPendingRecovery({
+        account: res.account,
+        code: res.recoveryCode || '',
+        isReset: true,
+      });
     } catch (err) {
-      setError(formatFirebaseError(err));
+      setError(err instanceof Error ? err.message : 'تعذر إعادة تعيين كلمة المرور.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveServerUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = saveApiBaseUrl(serverUrlInput);
+    if (!res.ok) {
+      setServerUrlMsg({ ok: false, text: res.error || 'رابط غير صالح.' });
+      return;
+    }
+    setServerUrlInput(res.value);
+    setServerUrlMsg({
+      ok: true,
+      text: res.value ? 'تم حفظ رابط الخادم السحابي بنجاح.' : 'تمت العودة للرابط الافتراضي.',
+    });
+  };
+
+  const handleCopyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      setInfoMsg('حدد الرمز وانسخه يدوياً لحفظه في مكان آمن.');
     }
   };
 
@@ -192,6 +258,59 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setError('');
     setInfoMsg('');
   };
+
+  if (pendingRecovery) {
+    return (
+      <div className="min-h-screen bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-gold-500/40 bg-white dark:bg-charcoal p-6 sm:p-8 shadow-2xl space-y-5 dinati-enter">
+          <div className="text-center space-y-2">
+            <div className="mx-auto h-12 w-12 rounded-full bg-forest-900/10 dark:bg-forest-900 flex items-center justify-center">
+              <KeyRound className="h-6 w-6 text-forest-700 dark:text-gold-400" />
+            </div>
+            <h1 className="font-display text-xl font-bold text-slate-900 dark:text-[#f8f5ed]">
+              {pendingRecovery.isReset ? 'تم تحديث كلمة المرور بنجاح' : 'احفظ رمز الاستعادة الاحتياطي'}
+            </h1>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              يظهر هذا الرمز مرة واحدة فقط. احتفظ به في مكان آمن لاستعادة حسابك إذا نسيت كلمة
+              المرور دون فقدان أي عميل أو حركة.
+            </p>
+          </div>
+
+          {pendingRecovery.code && (
+            <div className="rounded-xl border border-slate-200 dark:border-gold-500/35 bg-slate-50 dark:bg-obsidian p-4 flex items-center justify-between gap-3">
+              <span
+                dir="ltr"
+                className="font-mono text-base font-bold tracking-wider text-forest-700 dark:text-gold-300 select-all"
+              >
+                {pendingRecovery.code}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyCode(pendingRecovery.code)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-forest-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer shrink-0"
+              >
+                {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copiedCode ? 'تم النسخ' : 'نسخ'}</span>
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const acc = pendingRecovery.account;
+              setPendingRecovery(null);
+              onAuthenticated(acc);
+            }}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-forest-700 dark:bg-gold-500 py-2.5 text-sm font-bold text-white dark:text-obsidian hover:bg-forest-800 dark:hover:bg-gold-400 cursor-pointer min-h-[44px]"
+          >
+            <span>حفظت الرمز، الدخول إلى المتجر</span>
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex flex-col">
@@ -217,39 +336,39 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <section className="lg:col-span-6 flex flex-col justify-between py-2">
           <div>
             <div className="inline-flex items-center gap-2 text-xs font-medium text-forest-700 dark:text-gold-400">
-              {isFirebaseConfigured ? (
+              {cloudAvailable ? (
                 <>
                   <Cloud className="h-3.5 w-3.5" />
-                  <span>مزامنة سحابية آمنة · عمل كامل دون إنترنت</span>
+                  <span>دخول مباشر بالإيميل أو Google · نسخة سحابية يومية تلقائية</span>
                 </>
               ) : (
                 <>
                   <CloudOff className="h-3.5 w-3.5" />
-                  <span>وضع محلي مستقل على هذا الجهاز</span>
+                  <span>وضع محلي مستقل — اربط رابط الخادم لتفعيل المزامنة السحابية</span>
                 </>
               )}
             </div>
 
             <h1 className="mt-4 font-display text-3xl sm:text-4xl lg:text-[2.65rem] font-extrabold leading-tight text-slate-900 dark:text-[#f8f5ed]">
-              دفتر ديون متجرك بدقة مالية ومزامنة عبر كل أجهزتك
+              دفتر ديون متجرك محفوظ دائماً حتى لو غيّرت جهازك
             </h1>
             <p className="mt-4 text-base leading-relaxed text-slate-600 dark:text-slate-300/85 max-w-xl">
-              سجّل الديون والدفعات الجزئية والكاملة بالأصناف والتاريخ والوقت الدقيق، مع تثبيت
-              سعر الصرف لحظة كل حركة، ومشاركة كشوف الحساب يدوياً عبر واتساب أو PDF أو Excel.
+              سجّل بحسابك عبر البريد الإلكتروني وكلمة المرور مباشرة على خادم التطبيق أو عبر
+              Google. تُحفظ جميع بيانات العملاء والديون والدفعات تلقائياً مع نسخ يومي محمي.
             </p>
 
             <ul className="mt-8 space-y-3.5 text-sm text-slate-700 dark:text-slate-200/90">
               <li className="flex items-start gap-3">
                 <Check className="h-4 w-4 text-gold-600 dark:text-gold-400 mt-0.5 shrink-0" />
-                <span>ادخل بنفس الحساب على الويندوز والموبايل وتتم مزامنة كل بياناتك تلقائياً.</span>
+                <span>دخول مباشر بالإيميل وكلمة المرور يعمل حتى بدون خدمات خارجية محجوبة.</span>
               </li>
               <li className="flex items-start gap-3">
                 <Check className="h-4 w-4 text-gold-600 dark:text-gold-400 mt-0.5 shrink-0" />
-                <span>تثبيت سعر الصرف لكل حركة حتى لا تتأثر الأرصدة والأرشيف القديم.</span>
+                <span>مزامنة فورية ونسخة سحابية يومية تلقائية تحمي سجلاتك عند حذف التطبيق.</span>
               </li>
               <li className="flex items-start gap-3">
                 <Check className="h-4 w-4 text-gold-600 dark:text-gold-400 mt-0.5 shrink-0" />
-                <span>كشف حساب يومي وشهري وسنوي ومخصص مع الطباعة وPDF وواتساب اليدوي.</span>
+                <span>إدارة الأجهزة والجلسات النشطة وتغيير كلمة المرور ورمز الاستعادة من حسابك.</span>
               </li>
               <li className="flex items-start gap-3">
                 <Check className="h-4 w-4 text-gold-600 dark:text-gold-400 mt-0.5 shrink-0" />
@@ -271,31 +390,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         {/* Auth Card */}
         <section className="lg:col-span-6 flex items-start lg:items-center justify-center">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-forest-800 bg-white dark:bg-charcoal p-6 sm:p-8 shadow-xl dinati-enter">
-            {/* Primary Google Cloud Sign-In */}
-            {isFirebaseConfigured && mode !== 'reset' && (
-              <div className="mb-5">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleGoogleLogin()}
-                  className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg border border-slate-300 dark:border-gold-500/50 bg-white dark:bg-forest-950 py-2.5 text-sm font-bold text-slate-900 dark:text-gold-300 hover:bg-slate-50 dark:hover:bg-forest-900 transition-colors cursor-pointer min-h-[44px] disabled:opacity-60"
-                >
-                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#EA4335"
-                      d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.5 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
-                    />
-                  </svg>
-                  <span>{busy ? 'جاري الاتصال...' : 'المتابعة بحساب Google (مزامنة سحابية)'}</span>
-                </button>
-                <div className="mt-4 flex items-center gap-3 text-[11px] text-slate-400">
-                  <div className="h-px flex-1 bg-slate-200 dark:bg-forest-800" />
-                  <span>أو بالبريد الإلكتروني وكلمة المرور</span>
-                  <div className="h-px flex-1 bg-slate-200 dark:bg-forest-800" />
-                </div>
-              </div>
-            )}
-
             {/* Mode segmented switch */}
             <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 dark:bg-obsidian p-1 border border-transparent dark:border-forest-800/70">
               <button
@@ -390,15 +484,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    {isFirebaseConfigured ? 'البريد الإلكتروني *' : 'اسم المستخدم *'}
+                    {cloudAvailable ? 'البريد الإلكتروني *' : 'اسم المستخدم *'}
                   </label>
                   <input
-                    type={isFirebaseConfigured ? 'email' : 'text'}
+                    type={cloudAvailable ? 'email' : 'text'}
                     required
                     dir="ltr"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder={isFirebaseConfigured ? 'owner@store.com' : 'albaraka_store'}
+                    placeholder={cloudAvailable ? 'owner@store.com' : 'albaraka_store'}
                     className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3.5 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] focus:border-gold-500 focus:outline-none text-start"
                   />
                 </div>
@@ -434,7 +528,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   disabled={busy}
                   className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-forest-700 dark:bg-gold-500 py-2.5 text-sm font-bold text-white dark:text-obsidian hover:bg-forest-800 dark:hover:bg-gold-400 transition-colors cursor-pointer min-h-[44px] disabled:opacity-60"
                 >
-                  <span>{busy ? 'جاري الإنشاء...' : 'إنشاء الحساب وبدء العمل'}</span>
+                  <span>{busy ? 'جاري الإنشاء...' : 'إنشاء الحساب وحفظ البيانات سحابياً'}</span>
                   <ArrowLeft className="h-4 w-4" />
                 </button>
 
@@ -454,7 +548,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <form onSubmit={(e) => void handleLogin(e)} className="mt-5 space-y-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    {isFirebaseConfigured ? 'البريد الإلكتروني (أو اسم مستخدم محلي)' : 'اسم المستخدم'}
+                    {cloudAvailable ? 'البريد الإلكتروني (أو اسم مستخدم محلي)' : 'اسم المستخدم'}
                   </label>
                   <input
                     type="text"
@@ -462,7 +556,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     dir="ltr"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder={isFirebaseConfigured ? 'owner@store.com' : 'albaraka_store'}
+                    placeholder={cloudAvailable ? 'owner@store.com' : 'albaraka_store'}
                     className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3.5 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] focus:border-gold-500 focus:outline-none text-start"
                   />
                 </div>
@@ -544,9 +638,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             {mode === 'reset' && (
               <form onSubmit={(e) => void handlePasswordReset(e)} className="mt-5 space-y-4">
                 <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  {isFirebaseConfigured
-                    ? 'أدخل بريدك الإلكتروني لإرسال رابط آمن لإعادة تعيين كلمة المرور.'
-                    : 'استعادة كلمة المرور عبر البريد الإلكتروني متاحة للحسابات السحابية فقط.'}
+                  أدخل بريدك الإلكتروني ورمز الاستعادة الاحتياطي الذي حفظته عند التسجيل لتعيين
+                  كلمة مرور جديدة. إذا فقدت الرمز، تواصل مع إدارة التطبيق عبر واتساب لإصدار رمز
+                  جديد لك.
                 </p>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -562,13 +656,42 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3.5 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] text-start"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    رمز الاستعادة الاحتياطي
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    dir="ltr"
+                    value={recoveryInput}
+                    onChange={(e) => setRecoveryInput(e.target.value)}
+                    placeholder="DNT-XXXX-XXXX-XXXX"
+                    className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3.5 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] text-start"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    كلمة المرور الجديدة (6 أحرف على الأقل)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    dir="ltr"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3.5 py-2.5 text-sm font-mono text-slate-900 dark:text-[#f5f1e6] text-start"
+                  />
+                </div>
                 <button
                   type="submit"
-                  disabled={busy || !isFirebaseConfigured}
+                  disabled={busy || !cloudAvailable}
                   className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-forest-700 dark:bg-gold-500 py-2.5 text-sm font-bold text-white dark:text-obsidian hover:bg-forest-800 dark:hover:bg-gold-400 disabled:opacity-50 cursor-pointer"
                 >
                   <KeyRound className="h-4 w-4" />
-                  <span>{busy ? 'جاري الإرسال...' : 'إرسال رابط الاستعادة'}</span>
+                  <span>{busy ? 'جاري التحديث...' : 'تعيين كلمة المرور والدخول'}</span>
                 </button>
                 <button
                   type="button"
@@ -583,6 +706,74 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </button>
               </form>
             )}
+
+            {/* Equal-prominence Google Cloud Sign-In */}
+            {isFirebaseConfigured && mode !== 'reset' && (
+              <div className="mt-5">
+                <div className="mb-4 flex items-center gap-3 text-[11px] text-slate-400">
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-forest-800" />
+                  <span>أو المتابعة السريعة</span>
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-forest-800" />
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleGoogleLogin()}
+                  className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg border border-slate-300 dark:border-gold-500/45 bg-white dark:bg-forest-950 py-2.5 text-sm font-bold text-slate-900 dark:text-gold-300 hover:bg-slate-50 dark:hover:bg-forest-900 transition-colors cursor-pointer min-h-[44px] disabled:opacity-60"
+                >
+                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.5 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
+                    />
+                  </svg>
+                  <span>المتابعة بحساب Google</span>
+                </button>
+              </div>
+            )}
+
+            {/* Collapsible server URL setting for Android / Windows standalone builds */}
+            <div className="mt-5 pt-4 border-t border-slate-200 dark:border-forest-800/70">
+              <button
+                type="button"
+                onClick={() => setShowServerConfig((v) => !v)}
+                className="w-full flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 hover:text-gold-500 cursor-pointer"
+              >
+                <Server className="h-3.5 w-3.5" />
+                <span>إعداد رابط الخادم (Android / Windows)</span>
+              </button>
+              {showServerConfig && (
+                <form onSubmit={handleSaveServerUrl} className="mt-3 space-y-2">
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={serverUrlInput}
+                    onChange={(e) => setServerUrlInput(e.target.value)}
+                    placeholder="https://your-dinati-app.example.com"
+                    className="w-full rounded-lg border border-slate-300 dark:border-forest-800 bg-white dark:bg-obsidian px-3 py-2 text-xs font-mono text-slate-900 dark:text-[#f5f1e6] text-start"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-forest-700 dark:bg-forest-800 px-3 py-1.5 text-xs font-semibold text-white dark:text-gold-300 cursor-pointer"
+                    >
+                      حفظ الرابط
+                    </button>
+                    {serverUrlMsg && (
+                      <span
+                        className={`text-[11px] ${
+                          serverUrlMsg.ok
+                            ? 'text-emerald-600 dark:text-gold-300'
+                            : 'text-red-500'
+                        }`}
+                      >
+                        {serverUrlMsg.text}
+                      </span>
+                    )}
+                  </div>
+                </form>
+              )}
+            </div>
           </div>
         </section>
       </main>

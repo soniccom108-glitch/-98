@@ -8,10 +8,25 @@ import {
   callAdminActivateSubscription,
   callAdminActivityLogs,
   callAdminCancelSubscription,
+  callAdminIssueRecoveryCode,
   callAdminListAccounts,
   callAdminSubscriptionHistory,
   callAdminUpdateSupportPhone,
 } from './api';
+
+export async function issueAdminRecoveryCode(
+  targetUserId: string
+): Promise<{ ok: boolean; recoveryCode?: string; storeName?: string; email?: string; error?: string }> {
+  try {
+    const data = await callAdminIssueRecoveryCode(targetUserId);
+    return { ok: true, ...data };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'تعذر إصدار رمز استعادة.',
+    };
+  }
+}
 
 export async function fetchAdminAccounts(
   search = ''

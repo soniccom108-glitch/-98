@@ -21,8 +21,10 @@ import {
   fetchAdminAccounts,
   fetchAdminActivityLogs,
   fetchAdminSubscriptionHistory,
+  issueAdminRecoveryCode,
   updateAdminSupportPhone,
 } from '../lib/admin';
+import { canUseCloudApi } from '../lib/api';
 import {hashSecret, verifySecret} from '../lib/crypto';
 import {formatDateAr, normalizePhoneForWhatsApp} from '../lib/format';
 import {
@@ -40,7 +42,6 @@ import {
   saveAdminSettings,
   saveLicenses,
 } from '../lib/storage';
-import { isFirebaseConfigured } from '../lib/firebase';
 import {
   AdminAccountRow,
   AdminActivityEntry,
@@ -67,7 +68,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   currentAccount,
 }) => {
   const isCloudOwner = Boolean(
-    isFirebaseConfigured && currentAccount?.authMode === 'cloud'
+    canUseCloudApi() && currentAccount?.authMode === 'cloud'
   );
 
   const [localAuth, setLocalAuth] = useState(false);
@@ -95,6 +96,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [assignStoreId, setAssignStoreId] = useState('');
   const [activationNote, setActivationNote] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [issuedRecovery, setIssuedRecovery] = useState<{
+    code: string;
+    storeName: string;
+    email: string;
+  } | null>(null);
 
   const needsFirstRunClaim = !isCloudOwner && !settings.ownerPassHash;
   const authorized = isCloudOwner ? currentAccount?.role === 'owner' : localAuth;
@@ -204,6 +210,24 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     setNotice({ok: true, text: `تم إلغاء الاشتراك النشط لمتجر «${storeName}».`});
     await loadCloudData();
     onDataUpdated();
+  };
+
+  const handleIssueRecovery = async (userId: string, storeName: string, email: string) => {
+    setBusy(true);
+    setNotice(null);
+    setIssuedRecovery(null);
+    const res = await issueAdminRecoveryCode(userId);
+    setBusy(false);
+    if (!res.ok || !res.recoveryCode) {
+      setNotice({ok: false, text: res.error || 'تعذر إصدار رمز استعادة لهذا الحساب.'});
+      return;
+    }
+    setIssuedRecovery({
+      code: res.recoveryCode,
+      storeName: res.storeName || storeName,
+      email: res.email || email,
+    });
+    await loadCloudData();
   };
 
   const handleLocalActivateDirect = (storeId: string) => {
@@ -549,6 +573,60 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </div>
             )}
 
+            {issuedRecovery && (
+              <div className="mx-6 mt-4 rounded-xl border border-amber-300 dark:border-gold-500/50 bg-amber-50 dark:bg-forest-950 px-4 py-3 text-xs space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-bold text-amber-900 dark:text-gold-300">
+                      تم إصدار رمز استعادة لمرة واحدة لمتجر «{issuedRecovery.storeName}» ({issuedRecovery.email})
+                    </p>
+                    <p className="mt-0.5 text-amber-800 dark:text-slate-300">
+                      يظهر هذا الرمز مرة واحدة فقط — أرسله لصاحب المتجر ليتمكن من تعيين كلمة مرور جديدة، وسيُلغى أي رمز سابق.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIssuedRecovery(null)}
+                    className="cursor-pointer text-amber-800 dark:text-slate-400"
+                    aria-label="إغلاق"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <code
+                    dir="ltr"
+                    className="rounded-lg border border-amber-300 dark:border-gold-500/40 bg-white dark:bg-obsidian px-3 py-1.5 font-mono text-sm font-bold tracking-wider text-slate-900 dark:text-gold-300 select-all"
+                  >
+                    {issuedRecovery.code}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(issuedRecovery.code)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 dark:border-gold-500/40 px-3 py-1.5 font-medium text-amber-900 dark:text-gold-300 hover:bg-amber-100 dark:hover:bg-forest-900 cursor-pointer"
+                  >
+                    {copiedKey === issuedRecovery.code ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copiedKey === issuedRecovery.code ? 'تم النسخ' : 'نسخ الرمز'}</span>
+                  </button>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(
+                      `رمز استعادة حساب متجر «${issuedRecovery.storeName}» (${issuedRecovery.email}) في تطبيق ديناتي 2.0:\n${issuedRecovery.code}\nاستخدمه لتعيين كلمة مرور جديدة، ثم احتفظ بالرمز الجديد بأمان.`
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-forest-700 dark:bg-forest-800 px-3 py-1.5 font-medium text-white dark:text-gold-300 hover:bg-forest-800"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    <span>إرسال عبر واتساب</span>
+                  </a>
+                </div>
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto p-6 space-y-5">
               {/* Accounts & manual subscription activation */}
               {tab === 'stores' && (
@@ -652,6 +730,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                       className="rounded-md bg-forest-700 dark:bg-gold-500 px-2.5 py-1 text-xs font-semibold text-white dark:text-obsidian cursor-pointer"
                                     >
                                       تفعيل الباقة
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void handleIssueRecovery(acc.id, acc.storeName, acc.email)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-gold-500/40 px-2.5 py-1 text-xs text-slate-700 dark:text-gold-300 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
+                                      title="إصدار رمز استعادة لمرة واحدة"
+                                    >
+                                      <KeyRound className="h-3 w-3" />
+                                      <span>رمز استعادة</span>
                                     </button>
                                     {acc.activeSubscriptionId && acc.activeStatus === 'active' && (
                                       <button

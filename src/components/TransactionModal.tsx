@@ -1,6 +1,6 @@
 import React, {useEffect, useState} from 'react';
-import {Plus, Trash2, X} from 'lucide-react';
-import {formatMoney, formatNumber, nowDateTimeInputs} from '../lib/format';
+import {AlertTriangle, Plus, Trash2, X} from 'lucide-react';
+import {computeBaseTotals, formatMoney, formatNumber, nowDateTimeInputs} from '../lib/format';
 import {generateId} from '../lib/storage';
 import {
   Currency,
@@ -14,6 +14,7 @@ interface TransactionModalProps {
   open: boolean;
   onClose: () => void;
   customers: Customer[];
+  transactions?: Transaction[];
   currencies: Currency[];
   defaultCustomerId?: string;
   defaultType?: TransactionType;
@@ -25,6 +26,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   open,
   onClose,
   customers,
+  transactions = [],
   currencies,
   defaultCustomerId,
   defaultType = 'debt',
@@ -42,6 +44,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [note, setNote] = useState('');
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
+  const [dueDate, setDueDate] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -57,6 +60,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setNote(editingTx.note);
       setDate(editingTx.date);
       setTime(editingTx.time);
+      setDueDate(editingTx.dueDate || '');
     } else {
       const dt = nowDateTimeInputs();
       setCustomerId(defaultCustomerId || customers[0]?.id || '');
@@ -73,6 +77,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setNote('');
       setDate(dt.date);
       setTime(dt.time);
+      setDueDate('');
     }
   }, [open, editingTx, defaultCustomerId, defaultType, customers, defaultCurrency]);
 
@@ -92,6 +97,27 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     0
   );
   const finalAmount = useItems ? itemsTotal : Number(manualAmount) || 0;
+  const selectedCustomer = customers.find((c) => c.id === customerId) || null;
+  const creditLimit =
+    selectedCustomer?.creditLimit && selectedCustomer.creditLimit > 0
+      ? selectedCustomer.creditLimit
+      : null;
+  const currentCustomerBalanceBase = selectedCustomer
+    ? computeBaseTotals(
+        transactions.filter(
+          (t) => t.customerId === selectedCustomer.id && (!editingTx || t.id !== editingTx.id)
+        )
+      ).netBalanceBase
+    : 0;
+  const projectedBalanceBase =
+    type === 'debt'
+      ? currentCustomerBalanceBase + finalAmount * effectiveRate
+      : currentCustomerBalanceBase - finalAmount * effectiveRate;
+  const exceedsCreditLimit =
+    type === 'debt' &&
+    creditLimit !== null &&
+    finalAmount > 0 &&
+    projectedBalanceBase > creditLimit;
 
   const handleAddItem = () => {
     setItems((prev) => [
@@ -170,6 +196,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       baseAmount: Number((finalAmount * effectiveRate).toFixed(2)),
       date,
       time,
+      dueDate: type === 'debt' && dueDate.trim() ? dueDate.trim() : null,
       createdAt: editingTx ? editingTx.createdAt : new Date().toISOString(),
     };
 
@@ -298,6 +325,20 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </div>
           </div>
 
+          {type === 'debt' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                تاريخ الاستحقاق المتوقع (اختياري)
+              </label>
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full sm:w-1/2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 tabular-nums"
+              />
+            </div>
+          )}
+
           {/* Entry mode toggle */}
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
             <div className="flex items-center justify-between gap-4 mb-3">
@@ -425,6 +466,23 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100"
             />
           </div>
+
+          {exceedsCreditLimit && creditLimit !== null && (
+            <div className="rounded-lg border border-amber-300 dark:border-gold-500/50 bg-amber-50 dark:bg-forest-950 px-3.5 py-2.5 text-xs text-amber-900 dark:text-gold-300 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-gold-400" />
+              <p className="leading-relaxed">
+                تنبيه سقف الدين: رصيد «{selectedCustomer?.name}» سيصل إلى{' '}
+                <strong className="font-mono tabular-nums">
+                  {formatMoney(projectedBalanceBase, defaultCurrency.symbol)}
+                </strong>{' '}
+                وهو يتجاوز الحد الائتماني المحدد (
+                <strong className="font-mono tabular-nums">
+                  {formatMoney(creditLimit, defaultCurrency.symbol)}
+                </strong>
+                ). يمكنك المتابعة إذا رغبت بذلك.
+              </p>
+            </div>
+          )}
 
           {/* Summary line */}
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
