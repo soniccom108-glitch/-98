@@ -783,13 +783,13 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Sticky Top Bar */}
-        <header className="no-print sticky top-0 z-30 min-h-14 lg:h-16 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-charcoal/95 backdrop-blur-md border-b border-slate-200 dark:border-forest-800 px-4 lg:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="lg:hidden">
+        <header className="no-print sticky top-0 z-30 min-h-14 lg:h-16 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-charcoal/95 backdrop-blur-md border-b border-slate-200 dark:border-forest-800 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <div className="lg:hidden shrink-0">
               <DinatiLogo onSecretTrigger={() => setAdminOpen(true)} size="sm" showText={false} />
             </div>
             <div className="min-w-0">
-              <h1 className="font-display text-base lg:text-lg font-bold text-slate-900 dark:text-[#f5f1e6] truncate">
+              <h1 className="font-display text-sm sm:text-base lg:text-lg font-bold text-slate-900 dark:text-[#f5f1e6] truncate">
                 {VIEW_TITLES[view]}
               </h1>
               <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
@@ -798,13 +798,25 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Compact Cloud Sync Status Control */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Compact Cloud Sync Status Control (visible on mobile & desktop) */}
             <button
               type="button"
               onClick={() => void triggerSync()}
-              title={syncInfo.errorMessage || 'حالة المزامنة السحابية'}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-forest-800 px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
+              title={
+                syncInfo.errorMessage ||
+                (syncInfo.state === 'syncing'
+                  ? 'جاري المزامنة...'
+                  : syncInfo.state === 'synced'
+                    ? 'متزامن'
+                    : syncInfo.state === 'offline'
+                      ? `أوفلاين (${syncInfo.pendingCount})`
+                      : syncInfo.state === 'error'
+                        ? 'تعذرت المزامنة'
+                        : 'حفظ محلي')
+              }
+              aria-label="مزامنة البيانات"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-forest-800 p-2 sm:px-2.5 sm:py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
             >
               {syncInfo.state === 'syncing' ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin text-gold-400" />
@@ -813,7 +825,7 @@ export default function App() {
               ) : (
                 <CloudOff className="h-3.5 w-3.5 text-slate-400" />
               )}
-              <span>
+              <span className="hidden sm:inline">
                 {syncInfo.state === 'syncing'
                   ? 'مزامنة...'
                   : syncInfo.state === 'synced'
@@ -845,16 +857,18 @@ export default function App() {
             <button
               type="button"
               onClick={() => openNewTransaction(undefined, 'debt')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-forest-700 dark:bg-gold-500 px-3.5 lg:px-4 py-2 text-xs lg:text-sm font-bold text-white dark:text-obsidian hover:bg-forest-800 dark:hover:bg-gold-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+              className="inline-flex items-center gap-1 sm:gap-1.5 rounded-lg bg-forest-700 dark:bg-gold-500 px-2.5 sm:px-3.5 lg:px-4 py-2 text-xs lg:text-sm font-bold text-white dark:text-obsidian hover:bg-forest-800 dark:hover:bg-gold-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
             >
               <Plus className="h-4 w-4 shrink-0" />
-              <span>حركة جديدة</span>
+              <span>
+                حركة<span className="hidden sm:inline"> جديدة</span>
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
+              className="lg:hidden p-1.5 sm:p-2 rounded-lg text-slate-600 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
               aria-label="تبديل المظهر"
             >
               {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
@@ -863,7 +877,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
+              className="lg:hidden p-1.5 sm:p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-forest-900 cursor-pointer"
               aria-label="تسجيل الخروج"
             >
               <LogOut className="h-4 w-4" />

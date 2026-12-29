@@ -2,6 +2,11 @@ name: Build Android Mobile APK (.apk)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
@@ -62,6 +67,8 @@ jobs:
         run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Build web assets
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL || '' }}
         run: npm run build
 
       - name: Install Capacitor & build Android project
@@ -112,7 +119,7 @@ jobs:
           bg_xml.write_text(
               '<?xml version="1.0" encoding="utf-8"?>\n'
               '<resources>\n'
-              '    <color name="ic_launcher_background">#047857</color>\n'
+              '    <color name="ic_launcher_background">#0c1f18</color>\n'
               '</resources>\n',
               encoding="utf-8",
           )
@@ -125,11 +132,11 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
           ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ../Dinati-Mobile-v1.2.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../Dinati-Mobile-v2.0.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Dinati-Mobile-v1.2-Android
-          path: Dinati-Mobile-v1.2.apk
+          name: Dinati-Mobile-v2.0-Android
+          path: Dinati-Mobile-v2.0.apk
           if-no-files-found: error
