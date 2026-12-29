@@ -43,7 +43,13 @@ import {
   tryFetchCurrentSession,
 } from './lib/api';
 import { appendLocalAuditLog, toAuditSnapshot } from './lib/audit';
-import { auth, isFirebaseConfigured, logOutFirebase } from './lib/firebase';
+import {
+  auth,
+  consumeGoogleRedirectResult,
+  formatFirebaseError,
+  isFirebaseConfigured,
+  logOutFirebase,
+} from './lib/firebase';
 import { getPinConfig } from './lib/pinLock';
 import {
   getAccounts,
@@ -117,6 +123,7 @@ export default function App() {
     lastSyncedAt: null,
     errorMessage: null,
   });
+  const [authRedirectError, setAuthRedirectError] = useState<string>('');
 
   // One-time prompt state before merging local device data into a cloud account
   const [mergePrompt, setMergePrompt] = useState<{
@@ -241,6 +248,21 @@ export default function App() {
         active = false;
       };
     }
+
+    // Complete mobile/PWA Google redirect sign-in if returning from accounts.google.com
+    void consumeGoogleRedirectResult()
+      .then(async (redirectUser) => {
+        if (!redirectUser || !active) return;
+        try {
+          const { account, supportPhone } = await fetchMeAccount();
+          applyCloudSession(account, supportPhone);
+        } catch (err) {
+          if (active) setAuthRedirectError(formatFirebaseError(err));
+        }
+      })
+      .catch((err) => {
+        if (active) setAuthRedirectError(formatFirebaseError(err));
+      });
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!user || !active) return;
@@ -685,6 +707,7 @@ export default function App() {
           onOpenAdmin={() => setAdminOpen(true)}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           isDark={theme === 'dark'}
+          initialError={authRedirectError}
         />
         <AdminPanelModal
           open={adminOpen}

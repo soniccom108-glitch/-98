@@ -28,6 +28,7 @@ import {
 } from '../lib/api';
 import {
   formatFirebaseError,
+  isEmbeddedWebView,
   isFirebaseConfigured,
   signInWithGoogle,
 } from '../lib/firebase';
@@ -48,6 +49,7 @@ interface AuthScreenProps {
   onOpenAdmin: () => void;
   onToggleTheme: () => void;
   isDark: boolean;
+  initialError?: string;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
@@ -55,9 +57,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onOpenAdmin,
   onToggleTheme,
   isDark,
+  initialError,
 }) => {
   const existingAccounts = getAccounts();
   const cloudAvailable = canUseCloudApi();
+  const inEmbeddedWebView = isEmbeddedWebView();
 
   const [mode, setMode] = useState<'register' | 'login' | 'reset'>(
     existingAccounts.length > 0 || cloudAvailable ? 'login' : 'register'
@@ -70,8 +74,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [recoveryInput, setRecoveryInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError || '');
   const [infoMsg, setInfoMsg] = useState('');
+
+  React.useEffect(() => {
+    if (initialError) {
+      setError(initialError);
+    }
+  }, [initialError]);
 
   // One-time recovery code interstitial shown after direct email registration or password reset
   const [pendingRecovery, setPendingRecovery] = useState<{
@@ -108,7 +118,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     setBusy(true);
     try {
-      await signInWithGoogle();
+      const flow = await signInWithGoogle();
+      if (flow === 'redirect') {
+        setInfoMsg('جاري تحويلك لإكمال تسجيل الدخول بحساب Google...');
+        return;
+      }
       const { account, supportPhone } = await fetchMeAccount();
       finalizeCloudLogin(account, supportPhone);
     } catch (err) {
@@ -729,6 +743,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   </svg>
                   <span>المتابعة بحساب Google</span>
                 </button>
+                {inEmbeddedWebView && (
+                  <p className="mt-2 text-[11px] leading-relaxed text-center text-amber-700 dark:text-gold-400/90">
+                    في تطبيق الجوال أو المتصفح المدمج: استخدم البريد الإلكتروني وكلمة المرور مباشرة،
+                    وإذا كان حسابك عبر Google فقط أضف له كلمة مرور من إعدادات الحساب على الويب.
+                  </p>
+                )}
               </div>
             )}
 
