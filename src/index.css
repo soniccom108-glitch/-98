@@ -23,6 +23,12 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    overflow-x: clip;
   }
 
   h1, h2, h3, .font-display {
@@ -36,6 +42,20 @@
 
   button, a, select, input, textarea {
     outline-color: #c9a24b;
+  }
+
+  button, a {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Prevent iOS Safari from auto-zooming when focusing inputs/selects/textareas */
+  @media (max-width: 639px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
   }
 }
 
@@ -64,16 +84,26 @@
   }
 }
 
-/* Print / PDF statement styling */
+/* Print / PDF statement styling — ink-friendly, RTL-safe, overrides dark mode */
 @media print {
   @page {
     size: A4 portrait;
-    margin: 14mm;
+    margin: 12mm;
   }
 
+  html,
   body {
     background: #ffffff !important;
     color: #0f172a !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    direction: rtl !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .no-print {
@@ -84,14 +114,130 @@
     display: block !important;
   }
 
+  .dinati-enter {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .dinati-app-shell,
+  .dinati-content-wrap,
+  .dinati-main {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
   .print-sheet {
+    display: block !important;
     box-shadow: none !important;
     border: none !important;
+    border-radius: 0 !important;
     padding: 0 !important;
     margin: 0 !important;
     max-width: 100% !important;
     width: 100% !important;
     background: #ffffff !important;
     color: #0f172a !important;
+    overflow: visible !important;
+  }
+
+  /* Override Tailwind dark: text & border colors inside the printed sheet */
+  .print-sheet,
+  .print-sheet * {
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+    background-color: transparent !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  .print-sheet .print-muted {
+    color: #475569 !important;
+  }
+
+  .print-sheet .print-debt {
+    color: #991b1b !important;
+  }
+
+  .print-sheet .print-payment {
+    color: #065f46 !important;
+  }
+
+  .print-sheet .print-header-row {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: flex-start !important;
+    justify-content: space-between !important;
+    gap: 16px !important;
+    padding-bottom: 14px !important;
+    border-bottom: 2px solid #0f172a !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-sheet .print-summary-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 16px !important;
+    padding: 12px 0 !important;
+    border-bottom: 1px solid #cbd5e1 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-sheet .print-table-wrap {
+    overflow: visible !important;
+    width: 100% !important;
+  }
+
+  .print-sheet table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    table-layout: auto !important;
+    font-size: 11px !important;
+  }
+
+  .print-sheet thead {
+    display: table-header-group !important;
+  }
+
+  .print-sheet thead tr {
+    border-bottom: 1.5px solid #0f172a !important;
+    background-color: #f8fafc !important;
+  }
+
+  .print-sheet tbody tr {
+    border-bottom: 1px solid #e2e8f0 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-sheet th,
+  .print-sheet td {
+    padding: 6px 8px !important;
+    white-space: normal !important;
+    vertical-align: top !important;
+    word-break: break-word !important;
+  }
+
+  .print-sheet th.print-nowrap,
+  .print-sheet td.print-nowrap {
+    white-space: nowrap !important;
+  }
+
+  .print-sheet .print-footer {
+    margin-top: 16px !important;
+    padding-top: 10px !important;
+    border-top: 1px solid #cbd5e1 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 }

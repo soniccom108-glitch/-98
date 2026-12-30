@@ -78,9 +78,76 @@ export const CurrenciesView: React.FC<CurrenciesViewProps> = ({
         </p>
       </div>
 
-      {/* Existing currencies table */}
+      {/* Existing currencies */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Touch Cards */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+          {currencies.map((curr) => (
+            <div key={curr.code} className="p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                    {curr.name}
+                    {curr.isDefault && (
+                      <span className="mr-2 text-xs font-normal text-emerald-700 dark:text-emerald-400">
+                        · أساسية
+                      </span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    {curr.code} · {curr.symbol} · تحديث {formatDateAr(curr.updatedAt.slice(0, 10))}
+                  </p>
+                </div>
+                {!curr.isDefault && (
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(curr.code)}
+                    className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                    aria-label="حذف العملة"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+              {curr.isDefault ? (
+                <p className="text-xs text-slate-500 font-mono tabular-nums">سعر الأساس: 1</p>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    value={
+                      rateDrafts[curr.code] !== undefined
+                        ? rateDrafts[curr.code]
+                        : String(curr.rateToBase)
+                    }
+                    onChange={(e) =>
+                      setRateDrafts((prev) => ({
+                        ...prev,
+                        [curr.code]: e.target.value,
+                      }))
+                    }
+                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                  />
+                  {rateDrafts[curr.code] !== undefined &&
+                    Number(rateDrafts[curr.code]) !== curr.rateToBase && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateRate(curr.code)}
+                        className="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer shrink-0"
+                      >
+                        تحديث
+                      </button>
+                    )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-xs text-slate-500 dark:text-slate-400">
@@ -114,6 +181,7 @@ export const CurrenciesView: React.FC<CurrenciesViewProps> = ({
                       <div className="flex items-center gap-2">
                         <input
                           type="number"
+                          inputMode="decimal"
                           min="0"
                           step="any"
                           value={
@@ -202,6 +270,7 @@ export const CurrenciesView: React.FC<CurrenciesViewProps> = ({
           />
           <input
             type="number"
+            inputMode="decimal"
             min="0"
             step="any"
             value={rate}

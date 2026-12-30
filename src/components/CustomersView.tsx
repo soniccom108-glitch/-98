@@ -515,8 +515,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
 
       {/* Add/Edit Customer Modal */}
       {modalOpen && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl dinati-enter">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-2xl dinati-enter">
             <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
               <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
                 {editing ? 'تعديل بيانات العميل' : 'إضافة عميل جديد'}
@@ -575,6 +575,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min="0"
                   step="any"
                   dir="ltr"

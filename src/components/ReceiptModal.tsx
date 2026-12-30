@@ -47,6 +47,23 @@ function wrapCanvasText(
   return lines;
 }
 
+function drawRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
 async function renderReceiptToPngBlob(params: {
   account: StoreAccount;
   tx: Transaction;
@@ -97,7 +114,7 @@ async function renderReceiptToPngBlob(params: {
         const size = 96;
         ctx.save();
         ctx.beginPath();
-        ctx.roundRect(width - pad - size, 44, size, size, 16);
+        drawRoundRect(ctx, width - pad - size, 44, size, size, 16);
         ctx.clip();
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(width - pad - size, 44, size, size);
@@ -143,7 +160,7 @@ async function renderReceiptToPngBlob(params: {
   ctx.strokeStyle = isPayment ? '#a7f3d0' : '#fecaca';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.roundRect(pad, y, contentWidth, 128, 16);
+  drawRoundRect(ctx, pad, y, contentWidth, 128, 16);
   ctx.fill();
   ctx.stroke();
 
@@ -319,7 +336,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
       setStatusMsg('تم حفظ صورة الإيصال بنجاح — يمكنك إرسالها عبر واتساب مباشرة.');
     } finally {
       setBusy(false);
@@ -369,8 +386,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   };
 
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-gold-500/35 bg-white dark:bg-charcoal shadow-2xl dinati-enter">
+    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-gold-500/35 bg-white dark:bg-charcoal shadow-2xl dinati-enter">
         {/* Preview Voucher */}
         <div className="bg-forest-950 text-[#f5f1e6] px-6 py-5 border-b-2 border-gold-500 flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">

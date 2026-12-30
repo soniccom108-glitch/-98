@@ -206,9 +206,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   return (
     <div className="no-print fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 sm:p-4 backdrop-blur-xs">
-      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden dinati-enter">
-        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+      <div className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden dinati-enter">
+        <div className="flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
             {editingTx ? 'تعديل الحركة المسجلة' : 'تسجيل حركة جديدة'}
           </h2>
           <button
@@ -221,7 +221,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-5">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-5">
           {error && (
             <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/50 px-3.5 py-2.5 text-sm text-red-700 dark:text-red-300">
               {error}
@@ -298,8 +298,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 sm:gap-4">
+            <div className="min-w-0">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 التاريخ
               </label>
@@ -308,10 +308,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 tabular-nums"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 sm:px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 tabular-nums"
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 الوقت الدقيق (ساعة : دقيقة)
               </label>
@@ -341,7 +341,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
           {/* Entry mode toggle */}
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex items-center justify-between gap-4 mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 تفاصيل المبلغ
               </span>
@@ -394,6 +394,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       />
                       <input
                         type="number"
+                        inputMode="decimal"
                         min="0"
                         step="any"
                         placeholder="الكمية"
@@ -403,6 +404,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       />
                       <input
                         type="number"
+                        inputMode="decimal"
                         min="0"
                         step="any"
                         placeholder="سعر المفرد"
@@ -442,6 +444,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min="0"
                   step="any"
                   required

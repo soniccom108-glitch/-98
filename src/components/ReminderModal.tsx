@@ -85,8 +85,8 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
   };
 
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-gold-500/35 bg-white dark:bg-charcoal p-6 shadow-2xl space-y-5 dinati-enter">
+    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-xs">
+      <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-gold-500/35 bg-white dark:bg-charcoal p-4 sm:p-6 shadow-2xl space-y-4 sm:space-y-5 dinati-enter">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="font-display text-lg font-bold text-slate-900 dark:text-[#f5f1e6]">

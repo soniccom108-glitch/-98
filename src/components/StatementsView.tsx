@@ -112,7 +112,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
     <div className="space-y-6 dinati-enter">
       {/* Controls */}
       <div className="no-print rounded-xl border border-slate-200 dark:border-forest-800 bg-white dark:bg-charcoal p-4 sm:p-5 space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
               نطاق العميل
@@ -135,7 +135,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
               نوع الكشف
             </label>
-            <div className="grid grid-cols-5 gap-0.5 rounded-lg bg-slate-100 dark:bg-obsidian p-1 text-xs">
+            <div className="grid grid-cols-5 gap-0.5 rounded-lg bg-slate-100 dark:bg-obsidian p-1 text-[11px] sm:text-xs">
               {(
                 [
                   {id: 'daily', label: 'يومي'},
@@ -149,7 +149,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
                   key={p.id}
                   type="button"
                   onClick={() => setPeriod(p.id)}
-                  className={`rounded-md py-1.5 font-medium transition-colors cursor-pointer ${
+                  className={`rounded-md py-2 sm:py-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     period === p.id
                       ? 'bg-white dark:bg-forest-800 text-slate-900 dark:text-gold-300 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
@@ -210,12 +210,12 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
           </div>
         </div>
 
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
           <a
             href={waHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors whitespace-nowrap"
+            className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 sm:py-2 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors whitespace-nowrap"
           >
             <MessageCircle className="h-4 w-4" />
             <span>مشاركة عبر واتساب</span>
@@ -223,15 +223,15 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 sm:py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
           >
             {copied ? <Check className="h-4 w-4 text-emerald-700" /> : <Copy className="h-4 w-4" />}
-            <span>{copied ? 'تم النسخ' : 'نسخ نص الكشف'}</span>
+            <span>{copied ? 'تم النسخ' : 'نسخ النص'}</span>
           </button>
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 sm:py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
           >
             <Printer className="h-4 w-4" />
             <span>طباعة / PDF</span>
@@ -245,7 +245,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
                 customers
               )
             }
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 sm:py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
           >
             <Download className="h-4 w-4" />
             <span>تصدير Excel (CSV)</span>
@@ -254,9 +254,9 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
       </div>
 
       {/* Printable A4 Statement Sheet */}
-      <article className="print-sheet rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-start gap-3.5">
+      <article className="print-sheet rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-8 space-y-5 sm:space-y-6">
+        <header className="print-header-row flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-start gap-3.5 min-w-0">
             {account.logoDataUrl && (
               <img
                 src={account.logoDataUrl}
@@ -264,22 +264,22 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
                 className="h-14 w-14 rounded-xl object-cover border border-slate-200 dark:border-gold-500/30 bg-white shrink-0"
               />
             )}
-            <div>
-              <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-50">
+            <div className="min-w-0">
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50">
                 {account.storeName}
               </h2>
-              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+              <p className="print-muted mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
                 {buildStatementPeriodLabel(period, anchorDate, fromDate, toDate)}
                 {selectedCustomer ? ` · العميل: ${selectedCustomer.name}` : ''}
               </p>
               {selectedCustomer?.phone && (
-                <p className="mt-0.5 text-xs font-mono text-slate-500" dir="ltr">
+                <p className="print-muted mt-0.5 text-xs font-mono text-slate-500" dir="ltr">
                   {selectedCustomer.phone}
                 </p>
               )}
             </div>
           </div>
-          <div className="text-end text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+          <div className="print-muted text-end text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
             <p>تاريخ الإصدار: {formatDateAr(nowDateTimeInputs().date)}</p>
             <p>عدد الحركات: {filtered.length}</p>
             {account.phone && (
@@ -291,22 +291,22 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
         </header>
 
         {/* Summary row */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 pb-5 border-b border-slate-200 dark:border-slate-800">
+        <div className="print-summary-grid grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 pb-5 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">إجمالي الديون (معادل)</p>
-            <p className="mt-1 font-mono text-xl font-bold tabular-nums text-red-600 dark:text-red-400">
+            <p className="print-muted text-xs text-slate-500 dark:text-slate-400">إجمالي الديون (معادل)</p>
+            <p className="print-debt mt-1 font-mono text-lg sm:text-xl font-bold tabular-nums text-red-600 dark:text-red-400">
               {formatMoney(baseTotals.totalDebtBase, defaultCurrency.symbol)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">إجمالي الدفعات (معادل)</p>
-            <p className="mt-1 font-mono text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+            <p className="print-muted text-xs text-slate-500 dark:text-slate-400">إجمالي الدفعات (معادل)</p>
+            <p className="print-payment mt-1 font-mono text-lg sm:text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
               {formatMoney(baseTotals.totalPaymentBase, defaultCurrency.symbol)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">صافي الرصيد</p>
-            <p className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
+            <p className="print-muted text-xs text-slate-500 dark:text-slate-400">صافي الرصيد</p>
+            <p className="mt-1 font-mono text-lg sm:text-xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
               {formatMoney(baseTotals.netBalanceBase, defaultCurrency.symbol)}
             </p>
           </div>
@@ -314,7 +314,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
 
         {/* Currency breakdown if multiple */}
         {Object.keys(byCurrency).length > 0 && (
-          <div className="flex flex-wrap gap-x-8 gap-y-2 text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+          <div className="print-muted flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums">
             {Object.entries(byCurrency).map(([code, b]) => (
               <span key={code}>
                 {code}: دين {formatMoney(b.debt, b.symbol)} · دفعات{' '}
@@ -325,17 +325,17 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
         )}
 
         {/* Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+        <div className="print-table-wrap overflow-x-auto">
+          <table className="w-full text-xs sm:text-sm border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                <th className="py-2.5 px-2 text-start font-medium">التاريخ والوقت</th>
+                <th className="print-nowrap py-2.5 px-2 text-start font-semibold">التاريخ والوقت</th>
                 {!selectedCustomer && (
-                  <th className="py-2.5 px-2 text-start font-medium">العميل</th>
+                  <th className="py-2.5 px-2 text-start font-semibold">العميل</th>
                 )}
-                <th className="py-2.5 px-2 text-start font-medium">النوع</th>
-                <th className="py-2.5 px-2 text-start font-medium">الأصناف / البيان</th>
-                <th className="py-2.5 px-2 text-end font-medium">المبلغ</th>
+                <th className="print-nowrap py-2.5 px-2 text-start font-semibold">النوع</th>
+                <th className="py-2.5 px-2 text-start font-semibold">الأصناف / البيان</th>
+                <th className="print-nowrap py-2.5 px-2 text-end font-semibold">المبلغ</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -343,7 +343,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
                 <tr>
                   <td
                     colSpan={selectedCustomer ? 4 : 5}
-                    className="py-10 text-center text-slate-500"
+                    className="print-muted py-10 text-center text-slate-500"
                   >
                     لا توجد حركات مسجلة ضمن الفترة المحددة.
                   </td>
@@ -351,7 +351,7 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
               ) : (
                 filtered.map((tx) => (
                   <tr key={tx.id}>
-                    <td className="py-2.5 px-2 whitespace-nowrap font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                    <td className="print-nowrap print-muted py-2.5 px-2 whitespace-nowrap font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
                       {formatDateAr(tx.date)} · {tx.time}
                     </td>
                     {!selectedCustomer && (
@@ -360,10 +360,10 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
                       </td>
                     )}
                     <td
-                      className={`py-2.5 px-2 whitespace-nowrap text-xs font-semibold ${
+                      className={`print-nowrap py-2.5 px-2 whitespace-nowrap text-xs font-semibold ${
                         tx.type === 'debt'
-                          ? 'text-red-600 dark:text-red-400'
-                          : 'text-emerald-700 dark:text-emerald-400'
+                          ? 'print-debt text-red-600 dark:text-red-400'
+                          : 'print-payment text-emerald-700 dark:text-emerald-400'
                       }`}
                     >
                       {tx.type === 'debt' ? 'دين' : 'دفعة'}
@@ -375,12 +375,15 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
                             .join(' · ')
                         : ''}
                       {tx.note ? (tx.items.length > 0 ? ` — ${tx.note}` : tx.note) : ''}
+                      {tx.type === 'debt' && tx.dueDate
+                        ? `${tx.items.length > 0 || tx.note ? ' · ' : ''}استحقاق ${formatDateAr(tx.dueDate)}`
+                        : ''}
                     </td>
                     <td
-                      className={`py-2.5 px-2 text-end whitespace-nowrap font-mono font-semibold tabular-nums ${
+                      className={`print-nowrap py-2.5 px-2 text-end whitespace-nowrap font-mono font-semibold tabular-nums ${
                         tx.type === 'debt'
-                          ? 'text-red-600 dark:text-red-400'
-                          : 'text-emerald-700 dark:text-emerald-400'
+                          ? 'print-debt text-red-600 dark:text-red-400'
+                          : 'print-payment text-emerald-700 dark:text-emerald-400'
                       }`}
                     >
                       {formatMoney(tx.amount, tx.currencySymbol)}
@@ -392,12 +395,12 @@ export const StatementsView: React.FC<StatementsViewProps> = ({
           </table>
         </div>
 
-        {account.statementFooter?.trim() && (
-          <footer className="pt-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
-            <span>{account.statementFooter}</span>
-            <span className="text-[11px] text-slate-400">صدر عبر ديناتي 2.0</span>
-          </footer>
-        )}
+        <footer className="print-footer pt-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+          <span className="print-muted">
+            {account.statementFooter?.trim() || 'شكراً لتعاملكم معنا.'}
+          </span>
+          <span className="print-muted text-[11px] text-slate-400">صدر عبر ديناتي 2.0</span>
+        </footer>
       </article>
     </div>
   );

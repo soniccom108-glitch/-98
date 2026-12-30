@@ -275,7 +275,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   if (pendingRecovery) {
     return (
-      <div className="min-h-screen bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex items-center justify-center p-6">
+      <div className="min-h-dvh bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex items-center justify-center p-4 sm:p-6">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-gold-500/40 bg-white dark:bg-charcoal p-6 sm:p-8 shadow-2xl space-y-5 dinati-enter">
           <div className="text-center space-y-2">
             <div className="mx-auto h-12 w-12 rounded-full bg-forest-900/10 dark:bg-forest-900 flex items-center justify-center">
@@ -327,11 +327,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex flex-col">
+    <div className="min-h-dvh bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex flex-col">
       {/* Top header */}
-      <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between gap-4">
+      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-4 sm:py-5 flex items-center justify-between gap-3">
         <DinatiLogo onSecretTrigger={onOpenAdmin} size="md" />
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           <PWAInstallButton compact />
           <button
             type="button"
@@ -344,10 +344,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </div>
       </header>
 
-      {/* Main 2-column split */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-8 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
+      {/* Main 2-column split (auth card first on mobile so users reach login immediately) */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-8 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
         {/* Brand column */}
-        <section className="lg:col-span-6 flex flex-col justify-between py-2">
+        <section className="order-2 lg:order-1 lg:col-span-6 flex flex-col justify-between py-2">
           <div>
             <div className="inline-flex items-center gap-2 text-xs font-medium text-forest-700 dark:text-gold-400">
               {cloudAvailable ? (
@@ -402,7 +402,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </section>
 
         {/* Auth Card */}
-        <section className="lg:col-span-6 flex items-start lg:items-center justify-center">
+        <section className="order-1 lg:order-2 lg:col-span-6 flex items-start lg:items-center justify-center">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-forest-800 bg-white dark:bg-charcoal p-6 sm:p-8 shadow-xl dinati-enter">
             {/* Mode segmented switch */}
             <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 dark:bg-obsidian p-1 border border-transparent dark:border-forest-800/70">

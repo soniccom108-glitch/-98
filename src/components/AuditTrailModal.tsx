@@ -58,9 +58,9 @@ export const AuditTrailModal: React.FC<AuditTrailModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 dark:border-gold-500/35 bg-white dark:bg-charcoal shadow-2xl overflow-hidden dinati-enter">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-forest-800 bg-slate-50 dark:bg-forest-950 flex items-center justify-between gap-3">
+    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-xs">
+      <div className="w-full max-w-2xl max-h-[88dvh] flex flex-col rounded-2xl border border-slate-200 dark:border-gold-500/35 bg-white dark:bg-charcoal shadow-2xl overflow-hidden dinati-enter">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-forest-800 bg-slate-50 dark:bg-forest-950 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <History className="h-5 w-5 text-gold-600 dark:text-gold-400" />
             <div>

@@ -725,7 +725,7 @@ export default function App() {
   const activeSub = isLicenseActive(activeAccount);
 
   return (
-    <div className="min-h-screen bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex">
+    <div className="dinati-app-shell min-h-dvh bg-stone-50 dark:bg-obsidian text-slate-900 dark:text-[#f5f1e6] flex">
       {/* Desktop Sidebar (256px) */}
       <aside className="no-print hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 border-l border-slate-200 dark:border-forest-800 bg-white dark:bg-charcoal sticky top-0 h-screen">
         <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-forest-800">
@@ -804,7 +804,7 @@ export default function App() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="dinati-content-wrap flex-1 min-w-0 flex flex-col">
         {/* Sticky Top Bar */}
         <header className="no-print sticky top-0 z-30 min-h-14 lg:h-16 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-charcoal/95 backdrop-blur-md border-b border-slate-200 dark:border-forest-800 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -909,7 +909,7 @@ export default function App() {
         </header>
 
         {/* Active View Body */}
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 lg:px-8 py-6 pb-24 lg:pb-10">
+        <main className="dinati-main flex-1 w-full max-w-6xl mx-auto px-3.5 sm:px-4 lg:px-8 py-5 sm:py-6 pb-[calc(5.75rem+env(safe-area-inset-bottom))] lg:pb-10">
           {(view === 'backup' || view === 'currencies') && (
             <div className="no-print lg:hidden mb-5 grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 dark:bg-forest-950 p-1 text-xs">
               {(

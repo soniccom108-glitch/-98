@@ -63,8 +63,8 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
   const dotsCount = Math.max(4, Math.min(6, pinLength || 4));
 
   return (
-    <div className="no-print fixed inset-0 z-[100] bg-obsidian text-[#f5f1e6] flex items-center justify-center p-4">
-      <div className="w-full max-w-xs space-y-7 text-center dinati-enter">
+    <div className="no-print fixed inset-0 z-[100] bg-obsidian text-[#f5f1e6] flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto">
+      <div className="w-full max-w-xs space-y-6 sm:space-y-7 text-center dinati-enter my-auto">
         <div className="flex flex-col items-center gap-3">
           <DinatiLogo size="md" />
           <div className="inline-flex items-center gap-1.5 text-xs text-gold-400">
@@ -97,7 +97,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
               type="button"
               disabled={busy}
               onClick={() => handleDigit(n)}
-              className="h-14 rounded-xl border border-forest-800 bg-charcoal hover:bg-forest-900 font-mono text-xl font-bold text-[#f5f1e6] active:scale-95 transition cursor-pointer"
+              className="h-14 rounded-xl border border-forest-800 bg-charcoal hover:bg-forest-900 font-mono text-xl font-bold text-[#f5f1e6] active:scale-95 transition cursor-pointer touch-manipulation select-none"
             >
               {n}
             </button>
@@ -106,7 +106,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void attemptVerify(digits)}
-            className="h-14 rounded-xl border border-gold-500/40 bg-forest-950 hover:bg-forest-900 text-xs font-bold text-gold-300 cursor-pointer"
+            className="h-14 rounded-xl border border-gold-500/40 bg-forest-950 hover:bg-forest-900 text-xs font-bold text-gold-300 cursor-pointer touch-manipulation select-none"
           >
             فتح
           </button>
@@ -114,7 +114,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
             type="button"
             disabled={busy}
             onClick={() => handleDigit('0')}
-            className="h-14 rounded-xl border border-forest-800 bg-charcoal hover:bg-forest-900 font-mono text-xl font-bold text-[#f5f1e6] active:scale-95 transition cursor-pointer"
+            className="h-14 rounded-xl border border-forest-800 bg-charcoal hover:bg-forest-900 font-mono text-xl font-bold text-[#f5f1e6] active:scale-95 transition cursor-pointer touch-manipulation select-none"
           >
             0
           </button>
@@ -122,7 +122,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
             type="button"
             disabled={busy}
             onClick={handleBackspace}
-            className="h-14 rounded-xl border border-forest-800 bg-charcoal hover:bg-forest-900 flex items-center justify-center text-slate-300 cursor-pointer"
+            className="h-14 rounded-xl border border-forest-800 bg-charcoal hover:bg-forest-900 flex items-center justify-center text-slate-300 cursor-pointer touch-manipulation select-none"
             aria-label="حذف رقم"
           >
             <Delete className="h-5 w-5" />
